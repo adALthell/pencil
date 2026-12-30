@@ -2560,10 +2560,45 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
             yield done
             return
 
-    from ultron.server import agent_firewall
+    from ultron.server import agent_firewall, pencil_lessons
 
     if agent_firewall.STORE.has_pending(conv) and _YES.match(last):
         yield "I require your approval on screen; I shall not proceed on voice confirmation alone."
+        return
+
+    matched_wrong, correction = pencil_lessons.parse_correction(last)
+    if matched_wrong:
+        prev_user = next(
+            (
+                m.get("content") or ""
+                for m in reversed(messages[:-1])
+                if m.get("role") == "user" and isinstance(m.get("content"), str)
+            ),
+            "",
+        )
+        saved, _, msg = pencil_lessons.save_lesson(correction, context=prev_user)
+        if not saved and pencil_lessons.is_firewall_override(correction):
+            yield {"type": "firewall", "status": "blocked", "message": msg}
+        yield msg
+        return
+
+    if pencil_lessons.is_list_request(last):
+        items = pencil_lessons.list_lessons()
+        if not items:
+            yield "You have no saved lessons yet."
+        else:
+            lines = [f"{i}. {it['text']}" for i, it in enumerate(items[:10], 1)]
+            extra = f" (and {len(items) - 10} more in the Lessons panel)" if len(items) > 10 else ""
+            yield "Your saved lessons: " + " | ".join(lines) + extra
+        return
+
+    del_ref = pencil_lessons.parse_delete_request(last)
+    if del_ref is not None:
+        removed = pencil_lessons.delete_lesson(del_ref)
+        if removed is None:
+            yield f"I could not find a saved lesson matching “{del_ref}”."
+        else:
+            yield f'Deleted lesson: "{removed["text"]}".'
         return
 
     quick = _instant(conv, last)
@@ -2602,9 +2637,10 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
         if facts
         else ""
     )
+    lessons_note = redact(pencil_lessons.prompt_block(last))
     guard = {
         "role": "system",
-        "content": f"{_guard_prompt()}{memory}{_self_awareness()}{_recent_steps()} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}."
+        "content": f"{_guard_prompt()}{memory}{lessons_note}{_self_awareness()}{_recent_steps()} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}."
         + (_ADHD_STYLE if _adhd_on() else ""),
     }
     said_before = [
@@ -3991,6 +4027,56 @@ def pencil_firewall_log(request: Request, limit: int = 50) -> dict[str, Any]:
     from ultron.server import agent_firewall
 
     return {"entries": agent_firewall.STORE.recent_log(limit)}
+
+
+class _LessonCreateRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+    context: str = Field(default="", max_length=200)
+
+
+@ultron_router.get("/v1/pencil/lessons")
+def pencil_lessons_list(request: Request) -> dict[str, Any]:
+    """List saved local lessons (newest first)."""
+    _check(request)
+    from ultron.server import pencil_lessons
+
+    return {
+        "lessons": pencil_lessons.list_lessons(),
+        "path": str(pencil_lessons.lessons_path()),
+    }
+
+
+@ultron_router.post("/v1/pencil/lessons")
+def pencil_lessons_add(req: _LessonCreateRequest, request: Request) -> dict[str, Any]:
+    """Save a local correction lesson; firewall-override text is refused."""
+    _check(request, json_body=True)
+    from ultron.server import pencil_lessons
+
+    saved, entry, message = pencil_lessons.save_lesson(req.text, context=req.context)
+    if not saved:
+        raise HTTPException(status_code=400, detail=message)
+    return {"ok": True, "lesson": entry, "message": message}
+
+
+@ultron_router.delete("/v1/pencil/lessons/{lesson_id}")
+def pencil_lessons_delete(lesson_id: str, request: Request) -> dict[str, Any]:
+    """Delete one saved lesson by id or 1-based newest-first index."""
+    _check(request)
+    from ultron.server import pencil_lessons
+
+    removed = pencil_lessons.delete_lesson(lesson_id)
+    if removed is None:
+        raise HTTPException(status_code=404, detail="Lesson not found.")
+    return {"ok": True, "deleted": removed}
+
+
+@ultron_router.delete("/v1/pencil/lessons")
+def pencil_lessons_clear(request: Request) -> dict[str, Any]:
+    """Delete all saved local lessons."""
+    _check(request)
+    from ultron.server import pencil_lessons
+
+    return {"ok": True, "deleted_count": pencil_lessons.clear_lessons()}
 
 
 @ultron_router.post("/v1/pencil/pilot/stop")

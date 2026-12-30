@@ -741,8 +741,11 @@ def _execute_approved_continuation(
                     screen_app = found if (found and not target_app) else (target_app or found)
                     if opened == "" and found and found.casefold() != target_app.casefold() and not target_app:
                         target_app = found
+                    from ultron.server import pencil_lessons
+
+                    lessons_note = pencil_lessons.prompt_block(said)
                     msgs = [
-                        {"role": "system", "content": PROMPT},
+                        {"role": "system", "content": PROMPT + lessons_note},
                         {
                             "role": "user",
                             "content": f"Request: {said}\n\nPinned window: {screen_app}\n\nDone so far:\n"
@@ -1002,8 +1005,11 @@ def run(
             screen, opened = _screen(conv, run_tool, opened), ""
             # Act in the window just read, even if another one jumps in front meanwhile.
             app = _pin_window(screen, said)
+            from ultron.server import pencil_lessons
+
+            lessons_note = pencil_lessons.prompt_block(said)
             msgs = [
-                {"role": "system", "content": PROMPT},
+                {"role": "system", "content": PROMPT + lessons_note},
                 {
                     "role": "user",
                     "content": f"Request: {said}\n\nDone so far:\n"

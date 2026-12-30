@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { useNavigate } from 'react-router';
-import { ChevronDown, Crosshair, Eye, History, LayoutGrid, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
+import { BookOpen, ChevronDown, Crosshair, Eye, History, LayoutGrid, Mic, MicOff, Send, Settings2, Square, Trash2, X } from 'lucide-react';
 import { authHeaders, fetchUltronDiagnostics, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { cameraCommand, checkLink, fetchHistory, hub, hudListening, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, lookCommand, onNativePhone, onPhone, onWebPhone, saveLink, setupLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
@@ -367,6 +367,51 @@ export function UltronPage() {
       .then((r) => (r.ok ? r.json() : { actions: [] }))
       .then((d) => setActions(d.actions))
       .catch(() => setActions([]));
+  }, []);
+  type SavedLesson = { id: string; ts: number; time: string; text: string; context?: string };
+  const [savedLessons, setSavedLessons] = useState<SavedLesson[] | null>(null);
+  const [lessonErr, setLessonErr] = useState('');
+  const openLessons = useCallback(() => {
+    setLessonErr('');
+    setSavedLessons([]);
+    fetch(hub() + '/v1/pencil/lessons', { headers: authHeaders() })
+      .then((r) => (r.ok ? r.json() : { lessons: [] }))
+      .then((d) => setSavedLessons(Array.isArray(d.lessons) ? d.lessons : []))
+      .catch(() => setSavedLessons([]));
+  }, []);
+  const deleteLesson = useCallback(async (id: string) => {
+    setLessonErr('');
+    try {
+      const r = await fetch(`${hub()}/v1/pencil/lessons/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: authHeaders(),
+      });
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        setLessonErr(String(d.detail ?? r.status));
+        return;
+      }
+      setSavedLessons((cur) => (cur ? cur.filter((x) => x.id !== id) : cur));
+    } catch (e) {
+      setLessonErr((e as Error).message);
+    }
+  }, []);
+  const clearAllLessons = useCallback(async () => {
+    setLessonErr('');
+    try {
+      const r = await fetch(`${hub()}/v1/pencil/lessons`, {
+        method: 'DELETE',
+        headers: authHeaders(),
+      });
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        setLessonErr(String(d.detail ?? r.status));
+        return;
+      }
+      setSavedLessons([]);
+    } catch (e) {
+      setLessonErr((e as Error).message);
+    }
   }, []);
 
   const [phase, setPhase] = useState<Phase>('idle');
@@ -1712,6 +1757,7 @@ export function UltronPage() {
           setToolMenu(false);
           if (draft.startsWith('/')) setDraft('');
         } else if (showSettings) setShowSettings(false);
+        else if (savedLessons) setSavedLessons(null);
         else if (actions) setActions(null);
         else {
           shutdown();
@@ -1721,7 +1767,7 @@ export function UltronPage() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [actions, draft, navigate, onCore, showSettings, shutdown, toolsOpen]);
+  }, [actions, draft, navigate, onCore, savedLessons, showSettings, shutdown, toolsOpen]);
 
   useEffect(() => () => shutdown(), [shutdown]);
   // The setup's sentences start with "Ultron": don't answer them.
@@ -2075,6 +2121,11 @@ export function UltronPage() {
               aria-pressed={vision}
             >
               <Eye size={18} />
+            </button>
+          </Tip>
+          <Tip text="Lessons: corrections Pencil saved when you say “that was wrong, …”" side="bottom">
+            <button className="jv-icon" onClick={openLessons} aria-label="Lessons">
+              <BookOpen size={18} />
             </button>
           </Tip>
           <Tip text="Activity log: every tool Pencil used, newest first, with secrets hidden" side="bottom">
@@ -2472,6 +2523,56 @@ export function UltronPage() {
             </div>
             );
           })}
+        </div>
+      )}
+
+      {savedLessons && (
+        <div className="jv-scrim" onClick={() => setSavedLessons(null)}>
+          <aside className="jv-drawer jv-actions" role="dialog" aria-label="Saved lessons" onClick={(e) => e.stopPropagation()}>
+            <div className="jv-drawer-head">
+              <h2>Lessons</h2>
+              <button className="jv-icon" onClick={() => setSavedLessons(null)} aria-label="Close lessons">
+                <X size={18} />
+              </button>
+            </div>
+            <p className="jv-hint">
+              Saved locally when you say “that was wrong, …”. Advisory preferences only — lessons can never change Agent Firewall rules.
+            </p>
+            {lessonErr && <p className="jv-hint" style={{ color: '#8b1e24' }}>{lessonErr}</p>}
+            {savedLessons.length > 0 && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                <span className="jv-hint" style={{ margin: 0 }}>{savedLessons.length} saved</span>
+                <button
+                  type="button"
+                  onClick={() => void clearAllLessons()}
+                  style={{ background: 'transparent', color: '#8b1e24', border: '1px solid rgba(139,30,36,0.45)', borderRadius: 6, padding: '4px 10px', fontSize: 12, cursor: 'pointer' }}
+                >
+                  Clear all
+                </button>
+              </div>
+            )}
+            {savedLessons.length === 0 && <p className="jv-hint">No lessons saved yet. Say “that was wrong, …” to add one.</p>}
+            <ol>
+              {savedLessons.map((item) => (
+                <li key={item.id}>
+                  <div>
+                    <b>{item.time || item.id}</b>
+                    <button
+                      type="button"
+                      className="jv-icon"
+                      aria-label={`Delete lesson ${item.id}`}
+                      onClick={() => void deleteLesson(item.id)}
+                      style={{ color: '#8b1e24', padding: 2 }}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                  <span>{item.text}</span>
+                  {item.context && <span className="jv-hint" style={{ fontSize: 11.5 }}>after “{item.context}”</span>}
+                </li>
+              ))}
+            </ol>
+          </aside>
         </div>
       )}
 
