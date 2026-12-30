@@ -196,7 +196,7 @@ def test_boot_goes_online_when_the_server_is_up(boot):
     app = boot["app"]
     assert app.states == ["starting", "idle"] and app.notes == []
     assert boot["started_threads"] == ["ultron-events", "ultron-ears"]
-    assert app.spoken == ["Pencil online."]
+    assert app.spoken == ["Pencil is at your service."]
 
 
 def test_boot_goes_online_and_says_what_is_missing(boot):

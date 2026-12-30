@@ -1,8 +1,12 @@
 """Ultron's voice: a deep Edge neural voice plus a metallic, layered effect.
 
+MODIFIED FOR PENCIL: switched default voice to British female Edge neural voice
+(en-GB-HollieNeural, natural pitch +0Hz, rate -4%) and disabled the metallic
+effect by default (ULTRON_FX=0). Set ULTRON_FX=1 to re-enable the effect.
+
 Used by the desktop app, the HUD (/v1/ultron/speak) and Telegram voice notes.
 ponytail: plain numpy/scipy filters (comb + doubling + ring mod), no DSP library.
-Tune with ULTRON_VOICE / ULTRON_PITCH / ULTRON_FX (0 = clean, 1 = default, 2 = heavy).
+Tune with ULTRON_VOICE / ULTRON_PITCH / ULTRON_FX (0 = clean default, 1 = metallic, 2 = heavy).
 """
 
 from __future__ import annotations
@@ -18,9 +22,9 @@ import numpy as np
 
 from ultron import languages
 
-VOICE = os.environ.get("ULTRON_VOICE", "en-US-ChristopherNeural")
-PITCH = os.environ.get("ULTRON_PITCH", "-12Hz")
-RATE = os.environ.get("ULTRON_RATE", "-6%")
+VOICE = os.environ.get("ULTRON_VOICE", "en-GB-HollieNeural")
+PITCH = os.environ.get("ULTRON_PITCH", "+0Hz")
+RATE = os.environ.get("ULTRON_RATE", "-4%")
 # Hindi (Devanagari) read by an English voice comes out mangled: it gets a Hindi voice.
 HINDI_VOICE = os.environ.get("ULTRON_HINDI_VOICE", languages.get("hi")["tts_voice"])
 # Hindi in Latin letters ("haan sir, koi aur baat") too: the model often writes it that
@@ -39,14 +43,13 @@ def is_hindi(text: str) -> bool:
 
 
 def fx(audio: np.ndarray, sr: int, amount: float | None = None) -> np.ndarray:
-    """Metallic resonance + a second, slightly late voice + a faint digital buzz."""
-    from scipy.signal import butter, lfilter
-
-    k = float(os.environ.get("ULTRON_FX", "1")) if amount is None else amount
+    """Optional metallic resonance + doubling + digital buzz (off by default in Pencil)."""
+    k = float(os.environ.get("ULTRON_FX", "0")) if amount is None else amount
     x = audio.mean(axis=1) if audio.ndim > 1 else audio
     x = x.astype(np.float32)
     if k <= 0:
         return x
+    from scipy.signal import butter, lfilter
     d = int(sr * 0.0085)  # ~118 Hz comb = hollow metal-mask ring
     a = np.zeros(d + 1)
     a[0], a[d] = 1.0, -0.5
@@ -139,10 +142,11 @@ if __name__ == "__main__":
 
     sr = 24000
     tone = np.sin(2 * np.pi * 220 * np.arange(sr) / sr).astype(np.float32) * 0.5
-    y = fx(tone, sr)
+    y = fx(tone, sr, 1.0)
     assert (
         y.shape == tone.shape and np.max(np.abs(y)) <= 0.91 and not np.allclose(y, tone)
     )
+    assert np.allclose(fx(tone, sr), tone)
     assert np.allclose(fx(tone, sr, 0), tone)
     assert is_hindi("Haan, sir, Vishal sir ne kiya hai. Koi aur baat?")
     assert is_hindi(

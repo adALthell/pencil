@@ -1,4 +1,7 @@
-"""Ultron's voice: quick to start, without redoing what it says often."""
+"""Ultron's voice: quick to start, without redoing what it says often.
+
+MODIFIED FOR PENCIL: added tests for British female Edge voice and metallic FX off by default.
+"""
 
 import numpy as np
 import pytest
@@ -29,3 +32,11 @@ def test_only_short_lines_are_kept(monkeypatch):
         v.synth(text)
     v._short.cache_clear()
     assert made == ["Done.", "long " * 20, "long " * 20]
+
+
+def test_pencil_voice_defaults_british_female_clean():
+    assert v.VOICE == "en-GB-HollieNeural"
+    assert v.PITCH == "+0Hz"
+    tone = np.sin(2 * np.pi * 220 * np.arange(SR) / SR).astype(np.float32) * 0.5
+    assert np.allclose(v.fx(tone, SR), tone)
+    assert not np.allclose(v.fx(tone, SR, 1.0), tone)

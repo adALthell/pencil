@@ -2,7 +2,7 @@
   "code": "en",
   "name": "English",
   "script": "",
-  "tts_voice": "en-US-ChristopherNeural",
+  "tts_voice": "en-GB-HollieNeural",
   "yes": "yes|yeah|yep|yup|ok(ay)?|sure|send( it| now)?|go ahead|confirm(ed)?|do it",
   "yes_and": "yes|yeah|yep|ok(ay)?|sure|go ahead",
   "no": "no|nope|nah|cancel|stop|don'?t",
@@ -10,5 +10,5 @@
   "forget": "forget|delete|remove|erase",
   "remind": "remind|reminder|alarm|wake me|alert me|notify me",
   "latin_words": [],
-  "checked_by": "moved unchanged from the code that shipped before language packs"
+  "checked_by": "MODIFIED FOR PENCIL: British female Edge voice (en-GB-HollieNeural); phrases unchanged"
 }

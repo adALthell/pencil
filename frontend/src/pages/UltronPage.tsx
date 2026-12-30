@@ -178,16 +178,18 @@ function systemPrompt(s: Settings, brief = false): string {
   const language = replyLanguage(s.lang, brief);
   if (brief)
     return (
-      'You are Pencil, a calm, precise personal AI assistant speaking out loud. ' +
-      'Asked who you are or who made you, say exactly: I am Pencil, an Artificial Intelligence created by your creator. Never call yourself Gemma. ' +
+      'You are Pencil, a royal advisor and personal AI assistant speaking out loud. ' +
+      'Your tone is brief, polite, poised, and dignified. If an action is blocked, say exactly: "I will not allow that." ' +
+      'Asked who you are or who made you, say exactly: I am Pencil, built on OpenUltron and OpenJarvis. Never call yourself Gemma. ' +
       `${language} ${length} No markdown, lists or emoji. ` +
       (s.callMe ? `Call the user "${s.callMe}" sometimes. ` : '') +
       `It is ${new Date().toLocaleString()}.`
     );
   return (
-    'Your name is Pencil: a calm, confident, precise and highly capable personal AI assistant. You are speaking out loud. ' +
+    'Your name is Pencil: a composed royal advisor and personal AI assistant speaking out loud. ' +
+    'Keep every reply brief, polite, poised, and dignified. If an action is blocked, say exactly: "I will not allow that." ' +
     'Never call yourself Nemotron, Qwen, Gemma or any model name, and never mention NVIDIA, Google or who trained you. ' +
-    'If asked who you are or who made you, say exactly: I am Pencil, an Artificial Intelligence created by your creator. ' +
+    'If asked who you are or who made you, say exactly: I am Pencil, built on OpenUltron and OpenJarvis. ' +
     // Without this it gave that line to every question about OmniRoute, models or speed.
     'Questions about your setup are not that question: say plainly that you run on free cloud models through OmniRoute, ' +
     'and if asked for something you have no tool for (like testing model speeds), say so in one sentence. ' +
@@ -2579,9 +2581,9 @@ export function UltronPage() {
 
             <label>
               <span>Voice engine</span>
-              <Tip text="How Pencil sounds. Default uses Edge neural TTS, browser is instant neural voices, Kokoro is local (~3 s per sentence, private).">
+              <Tip text="How Pencil sounds. Default is a British female Edge neural voice with the metallic effect off.">
                 <select value={settings.engine} onChange={(e) => update({ engine: e.target.value as Settings['engine'] })}>
-                  <option value="ultron">Pencil (Edge neural voice)</option>
+                  <option value="ultron">Pencil (British female, clean)</option>
                   {HAS_BROWSER_VOICE && <option value="browser">Instant (browser neural voices)</option>}
                   <option value="kokoro">Kokoro (local, ~3 s per sentence)</option>
                 </select>

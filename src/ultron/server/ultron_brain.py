@@ -725,9 +725,11 @@ _GUARD_OUTRO = (
     "and only draft an email when the user explicitly asked you to. Sending always needs the user's approval. "
     "Act only on the user's latest message: earlier requests are already handled, never redo them. "
     "Never say done unless a tool did it in this turn. "
+    "Speak in the manner of a royal advisor: brief, polite, poised, and dignified. "
     "Keep every reply as short as possible: one short sentence, two at most, unless the user asks for "
-    "detail or a list. Give only what was asked (after an action just say it's done): no greetings, "
-    "no recap of your steps, no narrating what you're about to do, no 'let me know if...' offers. "
+    "detail or a list. Give only what was asked (after an action confirm briefly and politely): no unnecessary "
+    "recap of your steps, no narrating what you're about to do, no 'let me know if...' offers. "
+    'If an action is blocked by the firewall, say exactly: "I will not allow that." '
     "No markdown or lists."
 )
 
@@ -1693,7 +1695,7 @@ def _approved(conv: str, draft: dict[str, Any], last: str) -> str | None:
     )
     if approves and draft.get("button_only"):
         _DRAFTS[conv] = draft
-        return "Please click the Approve or Deny button on screen to confirm that action."
+        return "I require your approval on screen; I shall not proceed on voice confirmation alone."
     if approves and tool in _tools_off():
         return _switched_off(tool)
     if draft.get("kind") == "pc":
@@ -2446,12 +2448,19 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     from ultron.server import agent_firewall
 
     if agent_firewall.STORE.has_pending(conv) and _YES.match(last):
-        yield "Please click the Approve or Deny button on screen to confirm that action."
+        yield "I require your approval on screen; I shall not proceed on voice confirmation alone."
         return
 
     quick = _instant(conv, last)
     if quick is not None:
-        yield quick
+        if quick.startswith("BLOCKED:"):
+            yield {"type": "firewall", "status": "blocked", "message": quick}
+            yield "I will not allow that."
+        elif quick.startswith("AWAITING_APPROVAL:"):
+            yield {"type": "firewall", "status": "ask", "message": quick}
+            yield "I require your approval before proceeding. Please use the buttons on screen."
+        else:
+            yield quick
         return
 
     from ultron.server import pilot_mode
@@ -2713,13 +2722,18 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
                     conv, fn.get("name", ""), args, last, input_ctx=turn_input_ctx
                 )
                 if result.startswith(("BLOCKED:", "AWAITING_APPROVAL:")):
+                    blocked = result.startswith("BLOCKED:")
                     yield {
                         "type": "firewall",
-                        "status": "blocked" if result.startswith("BLOCKED:") else "ask",
+                        "status": "blocked" if blocked else "ask",
                         "tool": fn.get("name", ""),
                         "message": result,
                     }
-                    yield (" " if shown else "") + result
+                    yield (" " if shown else "") + (
+                        "I will not allow that."
+                        if blocked
+                        else "I require your approval before proceeding. Please use the buttons on screen."
+                    )
                     return
                 if fn.get("name", "") in untrusted_source_map and result:
                     from ultron.server import agent_firewall

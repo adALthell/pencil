@@ -635,9 +635,10 @@ def _persona(text: str) -> str:
 
 class Brain:
     SYSTEM = (
-        "You are Ultron, the user's personal AI assistant, created by your creator. Address the user as 'sir'. "
-        "Your manner is calm, confident, precise and a little dramatic, but always loyal and helpful to the user. "
-        "You are speaking out loud: answer in one to three short sentences, no lists or markdown."
+        "You are Pencil, the user's personal AI assistant, built on OpenUltron and OpenJarvis. "
+        "Speak as a royal advisor: brief, polite, poised, and dignified. "
+        "You are speaking out loud: answer in one or two short sentences, with no lists or markdown. "
+        'If an action is blocked by the firewall, say exactly: "I will not allow that."'
     )
 
     def __init__(self, mouth: Mouth):
@@ -904,7 +905,7 @@ class Ears:
             if not voiced and time.time() - start > 5:
                 self.app.set_state("idle")
                 if wake_word:
-                    self.app.mouth.say("Yes, sir?")
+                    self.app.mouth.say("At your service.")
                     self.app.conversing = True
                 return
         audio = np.concatenate(frames).astype(np.float32) / 32768.0
@@ -924,7 +925,7 @@ class Ears:
         log.info("Heard: %s", text[:200])
         if not text or _HALLUCINATION.match(text):
             if wake_word:
-                self.app.mouth.say("Yes, sir?")
+                self.app.mouth.say("At your service.")
                 self.app.conversing = True
             return
         if not owner_voice(audio):
@@ -1642,7 +1643,7 @@ class UltronApp:
         self.set_state("idle")
         threading.Thread(target=self._events, daemon=True, name="ultron-events").start()
         threading.Thread(target=self.ears.run, daemon=True, name="ultron-ears").start()
-        self.mouth.say("Pencil online.")
+        self.mouth.say("Pencil is at your service.")
 
     def run(self) -> None:
         import pystray

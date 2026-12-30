@@ -611,10 +611,13 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
             ok = not re.match(r"I couldn't|That isn't|Nothing to", result)
             done_lines.append(f'open "{first[1]}" -> {result[:160]}')
             if result.startswith("BLOCKED:"):
-                yield finish(result, "blocked")
+                yield finish("I will not allow that.", "blocked")
                 return
             if result.startswith("AWAITING_APPROVAL:"):
-                yield finish(result, "waiting for approval")
+                yield finish(
+                    "I require your approval before proceeding. Please use the buttons on screen.",
+                    "waiting for approval",
+                )
                 return
             if result.startswith("Prepared but NOT done"):
                 yield finish(
@@ -681,11 +684,14 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 acted = True
                 if result.startswith("BLOCKED:"):
                     linger = 8.0
-                    yield finish(result, "blocked")
+                    yield finish("I will not allow that.", "blocked")
                     return
                 if result.startswith("AWAITING_APPROVAL:"):
                     linger = 8.0
-                    yield finish(result, "waiting for approval")
+                    yield finish(
+                        "I require your approval before proceeding. Please use the buttons on screen.",
+                        "waiting for approval",
+                    )
                     return
                 if result.startswith("Prepared but NOT done"):
                     linger = 8.0

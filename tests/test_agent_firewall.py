@@ -288,7 +288,7 @@ def test_ask_tool_waits_for_approval_button_and_rejects_voice_yes(monkeypatch) -
 
     # Voice/text "yes" must NOT execute a pending firewall ASK.
     spoken_yes = "".join(ultron_brain.reply_events("c1", [{"role": "user", "content": "yes"}]))
-    assert "Approve" in spoken_yes and "button" in spoken_yes.lower()
+    assert "approval" in spoken_yes.lower() and "voice" in spoken_yes.lower()
     assert called == []
 
     pending = fw.STORE.list_pending("c1")
@@ -438,4 +438,5 @@ def test_reply_events_taints_after_untrusted_email_read(monkeypatch) -> None:
     monkeypatch.setattr(ultron_brain, "_chat_stream", fake_chat_stream)
     events = list(ultron_brain.reply_events("c5", [{"role": "user", "content": "check my email"}]))
     assert any(isinstance(e, dict) and e.get("type") == "firewall" and e.get("status") == "blocked" for e in events)
+    assert "I will not allow that." in [e for e in events if isinstance(e, str)]
     assert calls == []
