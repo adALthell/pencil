@@ -649,8 +649,29 @@ export function UltronPage() {
     primary_reason: string;
     rule_ids: string[];
     decision: string;
+    kind?: string;
+    goal?: string;
+    target_app?: string;
+    planned_steps?: string[];
+    max_clicks?: number;
   }>>([]);
   const [approvalBusy, setApprovalBusy] = useState<string | null>(null);
+  const [pilotClicks, setPilotClicks] = useState<{ used: number; max: number }>({ used: 0, max: 5 });
+
+  const stopPilot = useCallback(async () => {
+    try {
+      await fetch(`${hub()}/v1/pencil/pilot/stop`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: '{}',
+      });
+      setLog((l) => [...l, { role: 'system', text: 'Pilot stopped.' }]);
+    } catch (e) {
+      setLog((l) => [...l, { role: 'system', text: `Stop Pilot error: ${(e as Error).message}` }]);
+    } finally {
+      pollRef.current?.();
+    }
+  }, []);
 
   const decideApproval = useCallback(async (id: string, allow: boolean) => {
     setApprovalBusy(id);
@@ -1457,6 +1478,12 @@ export function UltronPage() {
         .then((d) => {
           if (!onPhone() && (d?.look === 'humanoid' || d?.look === 'orb')) setLookState(d.look);
           setPilot(d?.pilot_on ? d.pilot_status || 'ready' : '');
+          if (typeof d?.pilot_clicks_used === 'number' || typeof d?.pilot_max_clicks === 'number') {
+            setPilotClicks({
+              used: Number(d?.pilot_clicks_used ?? 0),
+              max: Number(d?.pilot_max_clicks ?? 5),
+            });
+          }
           if (Array.isArray(d?.pending_approvals)) setApprovals(d.pending_approvals);
           const bat = Number(d?.blocked_at ?? 0);
           if (blockedSeenRef.current >= 0 && bat > blockedSeenRef.current) setBlockedUntil(Date.now() + 5000);
@@ -2132,13 +2159,30 @@ export function UltronPage() {
               </button>
             </Tip>
             {!onPhone() && (
-              <Tip text="Pilot mode: tell Pencil what to do and it drives your mouse and keyboard. Esc twice stops it.">
+              <Tip text="Pilot mode: tell Pencil what to do and it drives your mouse and keyboard. Stop button, Esc twice, or mouse to a screen corner stops it.">
                 <button
                   className={`jv-vis-pill ${pilot ? 'jv-on' : ''}`}
                   onClick={togglePilot}
                   aria-pressed={!!pilot}
                 >
                   <Crosshair size={16} aria-hidden /> {pilot ? `Pilot · ${pilot.slice(0, 28)}` : 'Pilot mode'}
+                </button>
+              </Tip>
+            )}
+            {!onPhone() && pilot && (
+              <Tip text="Immediately halt Pilot mode and cancel any active task approval.">
+                <button
+                  type="button"
+                  className="jv-vis-pill"
+                  onClick={() => void stopPilot()}
+                  style={{
+                    background: '#8b1e24',
+                    color: '#fffdf8',
+                    borderColor: '#8b1e24',
+                    fontWeight: 600,
+                  }}
+                >
+                  <Square size={14} aria-hidden /> Stop Pilot ({pilotClicks.used}/{pilotClicks.max})
                 </button>
               </Tip>
             )}
@@ -2361,16 +2405,39 @@ export function UltronPage() {
             color: '#231c14',
           }}
         >
-          {approvals.slice(0, 1).map((a) => (
+          {approvals.slice(0, 1).map((a) => {
+            const isPilotTask = a.kind === 'pilot_task';
+            return (
             <div key={a.id}>
               <div style={{ fontFamily: 'Georgia, "Palatino Linotype", serif', fontSize: 15, letterSpacing: '0.04em', color: '#7d5b1c', marginBottom: 6 }}>
-                Approval Requested · {a.tool}
+                {isPilotTask
+                  ? `Pilot Task Approval · Up to ${a.max_clicks || 5} clicks`
+                  : `Approval Requested · ${a.tool}`}
               </div>
-              <div style={{ fontSize: 14, marginBottom: 8, lineHeight: 1.5 }}>{a.primary_reason}</div>
-              {Object.keys(a.args ?? {}).length > 0 && (
-                <pre style={{ fontSize: 11, background: '#f4ecdc', border: '1px solid rgba(166,124,46,0.25)', borderRadius: 6, padding: '6px 8px', maxHeight: 72, overflow: 'auto', margin: '0 0 12px', whiteSpace: 'pre-wrap', color: '#463826' }}>
-                  {JSON.stringify(a.args)}
-                </pre>
+              {isPilotTask ? (
+                <div style={{ fontSize: 13.5, marginBottom: 10, lineHeight: 1.5 }}>
+                  <div><b>Goal:</b> {a.goal || a.primary_reason}</div>
+                  <div><b>Window:</b> {a.target_app || '(unclear)'}</div>
+                  {Array.isArray(a.planned_steps) && a.planned_steps.length > 0 && (
+                    <ol style={{ margin: '6px 0 8px 18px', padding: 0 }}>
+                      {a.planned_steps.map((step, idx) => (
+                        <li key={idx}>{step}</li>
+                      ))}
+                    </ol>
+                  )}
+                  <div style={{ fontSize: 11.5, color: '#6f624e' }}>
+                    Send, delete, buy, submit, or unclear targets still ask separately. BLOCK stays blocked. Stop anytime with Stop Pilot, Esc twice, or moving the mouse to a screen corner.
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div style={{ fontSize: 14, marginBottom: 8, lineHeight: 1.5 }}>{a.primary_reason}</div>
+                  {Object.keys(a.args ?? {}).length > 0 && (
+                    <pre style={{ fontSize: 11, background: '#f4ecdc', border: '1px solid rgba(166,124,46,0.25)', borderRadius: 6, padding: '6px 8px', maxHeight: 72, overflow: 'auto', margin: '0 0 12px', whiteSpace: 'pre-wrap', color: '#463826' }}>
+                      {JSON.stringify(a.args)}
+                    </pre>
+                  )}
+                </>
               )}
               <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
                 <button
@@ -2379,7 +2446,7 @@ export function UltronPage() {
                   onClick={() => void decideApproval(a.id, true)}
                   style={{ background: '#a67c2e', color: '#fffdf8', border: 'none', borderRadius: 6, padding: '7px 16px', fontWeight: 600, cursor: 'pointer' }}
                 >
-                  Approve
+                  {isPilotTask ? `Approve (up to ${a.max_clicks || 5} clicks)` : 'Approve'}
                 </button>
                 <button
                   type="button"
@@ -2389,12 +2456,22 @@ export function UltronPage() {
                 >
                   Deny
                 </button>
+                {isPilotTask && (
+                  <button
+                    type="button"
+                    onClick={() => void stopPilot()}
+                    style={{ background: 'transparent', color: '#8b1e24', border: '1px solid #8b1e24', borderRadius: 6, padding: '6px 12px', fontWeight: 600, cursor: 'pointer' }}
+                  >
+                    Stop Pilot
+                  </button>
+                )}
                 <span style={{ fontSize: 11, color: '#6f624e' }}>
                   {a.rule_ids.join(', ')} (voice cannot approve)
                 </span>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

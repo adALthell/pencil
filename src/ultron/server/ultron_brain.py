@@ -1390,7 +1390,43 @@ def _run_tool(
             logger.warning("Action log write failed", exc_info=True)
         return msg
 
-    if verdict.decision == "ASK" and not bypass_ask:
+    pilot_resolution = ""
+    pilot_granted = False
+    if verdict.decision == "ASK" and not bypass_ask and ctx.source == "user":
+        if name in ("desktop_click", "desktop_point", "desktop_type", "desktop_keys"):
+            grant = agent_firewall.STORE.get_pilot_grant(conv)
+            if grant is not None:
+                app_arg = str(safe_args.get("app") or "").strip()
+                pinned_app = grant.target_app.strip()
+                app_matches = bool(
+                    pinned_app
+                    and (
+                        not app_arg
+                        or app_arg.casefold() in pinned_app.casefold()
+                        or pinned_app.casefold() in app_arg.casefold()
+                    )
+                )
+                effective_args = (
+                    {**safe_args, "app": pinned_app}
+                    if pinned_app and not app_arg
+                    else dict(safe_args)
+                )
+                sep_reason = agent_firewall.requires_separate_ask(
+                    name, effective_args, goal=grant.goal
+                )
+                if app_matches and sep_reason is None:
+                    if name in ("desktop_click", "desktop_point"):
+                        ok, used, mx = agent_firewall.STORE.consume_pilot_click(conv)
+                        if ok:
+                            pilot_granted = True
+                            safe_args = effective_args
+                            pilot_resolution = f"pilot-grant ({used}/{mx})"
+                    else:
+                        pilot_granted = True
+                        safe_args = effective_args
+                        pilot_resolution = "pilot-grant"
+
+    if verdict.decision == "ASK" and not bypass_ask and not pilot_granted:
         # Handle draft_email / outbound email approval strictly via button click.
         def _execute_approved() -> str:
             res = _run_tool_raw(
@@ -1437,6 +1473,16 @@ def _run_tool(
             args=safe_args,
             verdict=verdict,
             resolution="auto-allowed",
+            result=result,
+            source=ctx.source,
+        )
+    elif pilot_granted:
+        agent_firewall.STORE.record(
+            conv=conv,
+            tool=name,
+            args=safe_args,
+            verdict=verdict,
+            resolution=pilot_resolution,
             result=result,
             source=ctx.source,
         )
@@ -1779,9 +1825,34 @@ _ANNOUNCED = re.compile(
     re.I,
 )
 _CLAIMED_DONE = re.compile(
-    r"\s*(done|all done|it'?s (now )?(open|done)|(i'?ve |i have )?(un)?(mut|click|tapp|open|"
-    r"press|play|paus|start|launch|clos|scroll|typ|search|select|turn)\w*ed)\b",
-    re.I,
+    r"(?i)(?:^\s*(?:done\b|all done\b|completed\b|finished\b|successfully\b|"
+    r"it'?s (?:now )?(?:open|done|set|adjusted|changed|updated|saved|sent|deleted|muted|unmuted)\b|"
+    r"(?:un)?(?:mut|click|tapp|open|press|play|paus|start|launch|clos|scroll|typ|search|select|turn|increas|decreas|rais|lower|reduc|adjust|chang|updat|mov|delet|remov|sav|lock)\w*ed\b)|"
+    r"\b(?:i'?ve|i have|i)\s+(?:already\s+)?(?:un)?(?:set|mut|click|tapp|open|press|play|paus|start|launch|"
+    r"clos|scroll|typ|search|select|turn|increas|decreas|rais|lower|reduc|adjust|chang|"
+    r"updat|mov|delet|remov|send|sent|sav|lock|clean|install)\w*|"
+    r"(?:the\s+)?(?:volume|brightness)\s+(?:is\s+(?:now\s+)?|has\s+been\s+|was\s+)?(?:set|increased|decreased|raised|lowered|reduced|adjusted|changed|muted|unmuted)\b)"
+)
+_MAYBE_CLAIM = re.compile(
+    r"(?i)^\s*(?:done|all|ok|okay|sure|certainly|of\s+course|very\s+well|right|comp|fini|succ|it'?s|i'?v|i\s+|the\s+vol|volu|brig|set\b|mut|unmut|clic|tapp|open|pres|play|paus|star|laun|clos|scro|typ|sear|sele|turn|incr|decr|rais|lowe|redu|adju|chan|upda|mov|dele|remo|sent|sav|lock)"
+)
+_TOOL_FAILURE_PREFIXES = (
+    "BLOCKED:",
+    "AWAITING_APPROVAL:",
+    "Tool failed:",
+    "I couldn't",
+    "I can't",
+    "That isn't",
+    "Not available:",
+    "Stopped:",
+    "Skipped:",
+    "Owner lock",
+    "The user switched",
+    "Prepared but NOT done",
+    "Unknown tool",
+    "Unknown media action",
+    "Unknown assistant tool",
+    "Only ",
 )
 
 
@@ -2013,8 +2084,48 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
         lambda m: f"Today is {datetime.now():%A, %d %B %Y}.",
     ),
     (
-        re.compile(rf"(set )?(the )?volume (to |at )?{_N}", re.I),
-        lambda m: ("media_control", {"action": "set_volume", "level": int(m.group(4))}),
+        re.compile(
+            r"(?:(?:set|increase|raise|boost|turn\s+up|turn\s+down|turn|change|adjust|put|make|decrease|lower|reduce|drop)\s+)?"
+            r"(?:(?:my|the|system|pc|master)\s+)*volume\s+"
+            r"(?:(?:up|down)\s+)?(?:to|at)\s+(\d{1,3})\s*(?:%|percent)?|"
+            r"(?:set|increase|raise|boost|turn\s+up|turn\s+down|change|adjust|decrease|lower|reduce|drop)\s+"
+            r"(?:(?:my|the|system|pc|master)\s+)*volume\s+(\d{1,3})\s*(?:%|percent)?|"
+            r"volume\s+(\d{1,3})\s*(?:%|percent)?",
+            re.I,
+        ),
+        lambda m: (
+            "media_control",
+            {
+                "action": "set_volume",
+                "level": max(0, min(100, int(next(g for g in m.groups() if g is not None)))),
+            },
+        ),
+    ),
+    (
+        re.compile(
+            r"(increase|raise|boost|turn\s+up|decrease|lower|reduce|drop|turn\s+down)\s+"
+            r"(?:(?:my|the|system|pc|master)\s+)*volume\s+by\s+(\d{1,3})\s*(?:%|percent)?|"
+            r"(?:turn\s+)?(?:(?:my|the|system|pc|master)\s+)*volume\s+(up|down)\s+by\s+(\d{1,3})\s*(?:%|percent)?",
+            re.I,
+        ),
+        lambda m: (
+            "media_control",
+            {
+                "action": "volume_delta",
+                "delta": (
+                    -int(m.group(2) or m.group(4))
+                    if re.search(r"down|decrease|lower|reduce|drop", m.group(1) or m.group(3), re.I)
+                    else int(m.group(2) or m.group(4))
+                ),
+            },
+        ),
+    ),
+    (
+        re.compile(
+            r"(?:what(?:'s| is)\s+(?:my|the|current)\s+volume|current volume|volume level)\??",
+            re.I,
+        ),
+        lambda m: ("media_control", {"action": "get_volume"}),
     ),
     (
         re.compile(
@@ -2559,7 +2670,7 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
             + "); never say it's done without a tool doing it.",
         }
     )
-    nudged = shown = checked = False
+    nudged = shown = checked = tool_succeeded = False
     rounds = 0
     # Repeat guard + checked "done" (from Open Skydive): PC actions whose result said
     # nothing changed. Doing one again is refused; a reply right after one is held
@@ -2625,6 +2736,7 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
                 and not (unverified and not checked)
                 and not head.startswith("<")
                 and len(head.strip()) >= 3
+                and not (not tool_succeeded and _MAYBE_CLAIM.match(head))
                 and not (
                     word
                     and "_" in word.group()
@@ -2654,15 +2766,12 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
                 continue
             # 'desktop_click {"id": 15} Done.': never speak a call written as text.
             text = re.sub(r"\b[a-z]+_[a-z_]+\s*\{[^{}]*\}\s*", "", text).strip()
-            if not live and text and not text.startswith("<"):
-                yield (" " if shown else "") + text
-                shown = True
-            # The model sometimes only *announces* an action ("Opening GitHub now",
-            # "Done." with no tool used) and stops. Tell it once to actually do it.
+            # Never claim "Done" or that an action ran unless a tool actually ran and succeeded.
+            false_done = (not tool_succeeded) and bool(text and _CLAIMED_DONE.search(text))
             if not nudged and (
                 not text  # an empty reply: the user would hear nothing
                 or _ANNOUNCED.search(text)
-                or (rounds == 0 and _CLAIMED_DONE.match(text))
+                or false_done
             ):
                 nudged = True
                 convo += [
@@ -2673,6 +2782,14 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
                     },
                 ]
                 continue
+            if false_done:
+                yield (" " if shown else "") + (
+                    "I could not confirm that action ran, so nothing was marked done."
+                )
+                return
+            if not live and text and not text.startswith("<"):
+                yield (" " if shown else "") + text
+                shown = True
             return
         convo.append(
             {
@@ -2749,6 +2866,8 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
                     )
                 if _NO_CHANGE in result:
                     no_change.add(key)
+                if not result.startswith(_TOOL_FAILURE_PREFIXES) and _NO_CHANGE not in result:
+                    tool_succeeded = True
                 if fn.get("name") == "desktop_click":
                     stalled = stalled + 1 if _NO_CHANGE in result else 0
             changed_any = changed_any or "; the page changed" in result
@@ -3798,6 +3917,8 @@ def ultron_events(
         "pilot_on": pilot_mode.active(),
         "pilot_status": pilot_mode.STATE["status"],
         "pilot_step": pilot_mode.STATE["step"],
+        "pilot_clicks_used": pilot_mode.STATE.get("clicks_used", 0),
+        "pilot_max_clicks": pilot_mode.MAX_CLICKS,
         "pilot_since": pilot_mode.STATE["since"],
         "pilot_took": pilot_mode.STATE["took"],
         "owner_lock": owner_lock.locked(),
@@ -3870,6 +3991,17 @@ def pencil_firewall_log(request: Request, limit: int = 50) -> dict[str, Any]:
     from ultron.server import agent_firewall
 
     return {"entries": agent_firewall.STORE.recent_log(limit)}
+
+
+@ultron_router.post("/v1/pencil/pilot/stop")
+def pencil_pilot_stop(request: Request) -> dict[str, Any]:
+    """Emergency Stop button handler for Pilot mode; also cancels any active task grant."""
+    _check(request, json_body=True)
+    from ultron.server import agent_firewall, pilot_mode
+
+    pilot_mode.request_stop("You pressed Stop.")
+    agent_firewall.STORE.cancel_pilot_grants()
+    return {"ok": True, "stopped": True}
 
 
 @ultron_router.post("/v1/pencil/firewall/evaluate")

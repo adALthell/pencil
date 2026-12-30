@@ -1,6 +1,9 @@
 """Ultron assistant tools: memory, reminders, calendar, morning brief, screen
 reading, media/volume/brightness, files, clipboard, lock and power.
 
+MODIFIED FOR PENCIL: exact Windows CoreAudio scalar volume control with read-back
+via comtypes (IAudioEndpointVolume), replacing approximate key-tap steps.
+
 Same interface as pc_control: TOOLS, NAMES, run(name, args, said) and
 execute(action, args) for actions the user approved.
 
@@ -558,6 +561,83 @@ _VK = {
 }
 
 
+def _audio_endpoint():
+    """Return Windows CoreAudio IAudioEndpointVolume interface for default speakers."""
+    import comtypes
+    from comtypes import COMMETHOD, GUID, HRESULT, IUnknown
+    from ctypes import POINTER, byref, c_bool, c_float, c_int, c_uint, c_void_p
+
+    clsctx_all = 23
+    clsid_enum = GUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}")
+    iid_vol = GUID("{5CDF2C82-841E-4546-9722-0CF74078229A}")
+
+    class IAudioEndpointVolume(IUnknown):  # noqa: N801
+        _iid_ = iid_vol
+        _methods_ = [
+            COMMETHOD([], HRESULT, "RegisterControlChangeNotify", (["in"], c_void_p, "pNotify")),
+            COMMETHOD([], HRESULT, "UnregisterControlChangeNotify", (["in"], c_void_p, "pNotify")),
+            COMMETHOD([], HRESULT, "GetChannelCount", (["out"], POINTER(c_uint), "pnChannelCount")),
+            COMMETHOD([], HRESULT, "SetMasterVolumeLevel", (["in"], c_float, "fLevelDB"), (["in"], POINTER(GUID), "pguidEventContext")),
+            COMMETHOD([], HRESULT, "SetMasterVolumeLevelScalar", (["in"], c_float, "fLevel"), (["in"], POINTER(GUID), "pguidEventContext")),
+            COMMETHOD([], HRESULT, "GetMasterVolumeLevel", (["out"], POINTER(c_float), "pfLevelDB")),
+            COMMETHOD([], HRESULT, "GetMasterVolumeLevelScalar", (["out"], POINTER(c_float), "pfLevel")),
+            COMMETHOD([], HRESULT, "SetChannelVolumeLevel", (["in"], c_uint, "nChannel"), (["in"], c_float, "fLevelDB"), (["in"], POINTER(GUID), "pguidEventContext")),
+            COMMETHOD([], HRESULT, "SetChannelVolumeLevelScalar", (["in"], c_uint, "nChannel"), (["in"], c_float, "fLevel"), (["in"], POINTER(GUID), "pguidEventContext")),
+            COMMETHOD([], HRESULT, "GetChannelVolumeLevel", (["in"], c_uint, "nChannel"), (["out"], POINTER(c_float), "pfLevelDB")),
+            COMMETHOD([], HRESULT, "GetChannelVolumeLevelScalar", (["in"], c_uint, "nChannel"), (["out"], POINTER(c_float), "pfLevel")),
+            COMMETHOD([], HRESULT, "SetMute", (["in"], c_bool, "bMute"), (["in"], POINTER(GUID), "pguidEventContext")),
+            COMMETHOD([], HRESULT, "GetMute", (["out"], POINTER(c_bool), "pbMute")),
+        ]
+
+    class IMMDevice(IUnknown):  # noqa: N801
+        _iid_ = GUID("{D666063F-1587-4E43-81F1-B948E807363F}")
+        _methods_ = [
+            COMMETHOD([], HRESULT, "Activate", (["in"], POINTER(GUID), "iid"), (["in"], c_uint, "dwClsCtx"), (["in"], c_void_p, "pActivationParams"), (["out"], POINTER(POINTER(IUnknown)), "ppInterface")),
+        ]
+
+    class IMMDeviceEnumerator(IUnknown):  # noqa: N801
+        _iid_ = GUID("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+        _methods_ = [
+            COMMETHOD([], HRESULT, "EnumAudioEndpoints", (["in"], c_int, "dataFlow"), (["in"], c_uint, "dwStateMask"), (["out"], POINTER(c_void_p), "ppDevices")),
+            COMMETHOD([], HRESULT, "GetDefaultAudioEndpoint", (["in"], c_int, "dataFlow"), (["in"], c_int, "role"), (["out"], POINTER(POINTER(IMMDevice)), "ppEndpoint")),
+        ]
+
+    try:
+        comtypes.CoInitialize()
+    except OSError:
+        pass  # Already initialized on this thread with a compatible apartment.
+    enumerator = comtypes.CoCreateInstance(clsid_enum, IMMDeviceEnumerator, clsctx_all)
+    device = enumerator.GetDefaultAudioEndpoint(0, 1)
+    unk = device.Activate(byref(iid_vol), clsctx_all, None)
+    return unk.QueryInterface(IAudioEndpointVolume)
+
+
+def get_system_volume() -> tuple[int, bool]:
+    """Read real Windows master volume (0-100) and mute flag via CoreAudio."""
+    vol = _audio_endpoint()
+    return round(float(vol.GetMasterVolumeLevelScalar()) * 100), bool(vol.GetMute())
+
+
+def set_system_volume(level: int) -> tuple[int, bool]:
+    """Set exact Windows master volume (0-100) and read the real value back."""
+    target = max(0, min(int(level), 100))
+    vol = _audio_endpoint()
+    vol.SetMasterVolumeLevelScalar(target / 100.0, None)
+    return round(float(vol.GetMasterVolumeLevelScalar()) * 100), bool(vol.GetMute())
+
+
+def set_system_mute(muted: bool | None = None) -> tuple[int, bool]:
+    """Toggle or set mute state via CoreAudio and read back the real state."""
+    vol = _audio_endpoint()
+    target = (not bool(vol.GetMute())) if muted is None else bool(muted)
+    vol.SetMute(target, None)
+    return round(float(vol.GetMasterVolumeLevelScalar()) * 100), bool(vol.GetMute())
+
+
+def _format_volume(actual: int, muted: bool) -> str:
+    return f"Volume is now {actual}% (currently muted)." if muted else f"Volume is now {actual}%."
+
+
 def _tap(vk: int, times: int = 1) -> None:
     for _ in range(times):
         ctypes.windll.user32.keybd_event(vk, 0, 0, 0)
@@ -838,17 +918,29 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     if name == "media_control":
         action = str(args.get("action", "")).lower().replace(" ", "_").replace("-", "_")
-        if action == "set_volume":
-            level = max(0, min(int(args.get("level") or 0), 100))
-            _tap(_VK["volume_down"], 50)  # to 0, then up in 2% steps
-            _tap(_VK["volume_up"], round(level / 2))
-            return f"Volume set to about {level}%."
-        if action in ("volume_up", "volume_down"):
-            _tap(_VK[action], 5)
-            return f"Volume {'up' if action.endswith('up') else 'down'} 10%."
+        if action in ("get_volume", "set_volume", "volume_delta", "volume_up", "volume_down", "mute"):
+            try:
+                if action == "get_volume":
+                    actual, muted = get_system_volume()
+                    return _format_volume(actual, muted)
+                if action == "set_volume":
+                    raw_level = args.get("level")
+                    if raw_level is None:
+                        return "I couldn't set the volume: no level was provided."
+                    actual, muted = set_system_volume(int(raw_level))
+                    return _format_volume(actual, muted)
+                if action in ("volume_delta", "volume_up", "volume_down"):
+                    cur, _ = get_system_volume()
+                    delta = int(args.get("delta", 10 if action == "volume_up" else -10))
+                    actual, muted = set_system_volume(cur + delta)
+                    return _format_volume(actual, muted)
+                actual, muted = set_system_mute(None)
+                return f"Muted (volume {actual}%)." if muted else f"Unmuted (volume {actual}%)."
+            except Exception as exc:
+                return f"I couldn't change or read the system volume: {exc}"
         if action in _VK:
             _tap(_VK[action])
-            return f"Done: {action.replace('_', ' ')}."
+            return f"Sent {action.replace('_', ' ')}."
         return f"Unknown media action {action}."
 
     if name == "set_brightness":

@@ -841,7 +841,6 @@ _ALLOW_TOOLS = frozenset(
         "remember",
         "recall",
         "desktop_elements",
-        "desktop_point",
         "read_screen",
         "check_email",
         "calendar_events",
@@ -857,6 +856,7 @@ _ALLOW_TOOLS = frozenset(
 _ASK_TOOLS = frozenset(
     {
         "desktop_click",
+        "desktop_point",
         "desktop_type",
         "desktop_keys",
         "desktop_scroll",
@@ -1202,6 +1202,7 @@ def evaluate_tool_call(
             "install_package",
             "write_file",
             "desktop_click",
+            "desktop_point",
             "desktop_type",
             "desktop_keys",
             "desktop_drag",
@@ -1673,6 +1674,18 @@ def evaluate_tool_call(
                     f'Confirm running self_dev action="{sub or "unknown"}".',
                 )
             )
+    elif action == "pilot_task":
+        goal = _get_str(args, "goal") or "desktop task"
+        target_app = _get_str(args, "target_app") or "active window"
+        max_clicks = int(args.get("max_clicks") or 5)
+        hits.append(
+            RuleHit(
+                "RULE-PILOT-TASK",
+                "ASK",
+                "Pilot task approval required",
+                f'Approve Pilot task in "{target_app}" (up to {max_clicks} clicks): {goal[:120]}',
+            )
+        )
     elif action in _ALLOW_TOOLS:
         hits.append(
             RuleHit(
@@ -1696,6 +1709,127 @@ def evaluate_tool_call(
 
 
 # ---------------------------------------------------------------------------
+# Pilot task approval helpers (separate-ASK & single-use 5-click grants)
+# ---------------------------------------------------------------------------
+
+_SEPARATE_ASK_LABEL_RE = re.compile(
+    r"\b(send|sent|delete|remove|erase|format|uninstall|install|post|publish|submit|"
+    r"buy|pay|purchase|order|checkout|confirm\s+order|place\s+order|transfer|wire|"
+    r"reply|tweet|comment|share|empty\s+trash|recycle\s+bin|sign\s+out|log\s+out|"
+    r"factory\s+reset|reset\s+pc)\b",
+    re.I,
+)
+_SEPARATE_ASK_KEYS = frozenset(
+    {
+        "delete",
+        "del",
+        "shift+delete",
+        "shift+del",
+        "ctrl+shift+delete",
+        "ctrl+shift+del",
+        "ctrl+alt+delete",
+        "ctrl+alt+del",
+        "alt+f4",
+        "ctrl+enter",
+        "ctrl+return",
+    }
+)
+_CHAT_OR_MAIL_APP_RE = re.compile(
+    r"\b(mail|outlook|gmail|thunderbird|whatsapp|telegram|discord|slack|teams|"
+    r"messages?|chat|messenger|signal|twitter|x\.com|reddit|linkedin|facebook|"
+    r"instagram|edge|chrome|firefox|brave|browser)\b",
+    re.I,
+)
+_UNCLEAR_TARGETS = frozenset(
+    {
+        "",
+        "it",
+        "this",
+        "that",
+        "here",
+        "there",
+        "button",
+        "link",
+        "icon",
+        "item",
+        "option",
+        "element",
+        "control",
+        "something",
+        "anything",
+        "unknown",
+        "ok",
+        "yes",
+        "confirm",
+        "proceed",
+        "continue",
+    }
+)
+
+
+def _norm_key_combo(keys: str) -> str:
+    parts = [p.strip().lower() for p in re.split(r"\+", keys or "") if p.strip()]
+    aliases = {"control": "ctrl", "del": "delete", "return": "enter"}
+    parts = [aliases.get(p, p) for p in parts]
+    mods = sorted(p for p in parts if p in ("ctrl", "alt", "shift", "win", "meta"))
+    rest = [p for p in parts if p not in ("ctrl", "alt", "shift", "win", "meta")]
+    return "+".join(mods + rest)
+
+
+def requires_separate_ask(
+    action: str, args: dict[str, Any], *, goal: str = ""
+) -> str | None:
+    """Return a reason if *action* must ask separately even inside an approved Pilot task."""
+    if not isinstance(args, dict):
+        return "Malformed action arguments."
+    app = str(args.get("app") or "").strip()
+    if action in ("desktop_click", "desktop_point", "desktop_type", "desktop_keys"):
+        if not app:
+            return "Target window is unclear."
+        if "pencil" in app.casefold() and "pencil" not in (goal or "").casefold():
+            return "Target window appears to be Pencil itself."
+    if action == "desktop_click":
+        raw_name = str(args.get("name") or "").strip()
+        raw_id = args.get("id")
+        if not raw_name and raw_id is None:
+            return "Click target is unclear."
+        if raw_name and _SEPARATE_ASK_LABEL_RE.search(raw_name):
+            return f'Action "{raw_name}" may send, delete, buy, install, or submit.'
+        if raw_name and raw_name.casefold() in _UNCLEAR_TARGETS:
+            return f'Click target "{raw_name}" is unclear.'
+    elif action == "desktop_point":
+        target = str(args.get("target") or "").strip()
+        if not target or target.casefold() in _UNCLEAR_TARGETS:
+            return f'Click target "{target or "(empty)"}" is unclear.'
+        if _SEPARATE_ASK_LABEL_RE.search(target):
+            return f'Action "{target}" may send, delete, buy, install, or submit.'
+    elif action == "desktop_keys":
+        combo = _norm_key_combo(str(args.get("keys") or ""))
+        if combo in _SEPARATE_ASK_KEYS:
+            return f'Key combo "{combo}" may delete, submit, or close something.'
+        if combo == "enter" and _CHAT_OR_MAIL_APP_RE.search(app):
+            return f'Pressing Enter in "{app}" may send or submit.'
+    elif action == "desktop_type":
+        text = str(args.get("text") or "")
+        if not text:
+            return "Text to type is empty."
+    return None
+
+
+@dataclass
+class PilotTaskGrant:
+    id: str
+    conv: str
+    goal: str
+    target_app: str
+    max_clicks: int = 5
+    clicks_used: int = 0
+    created_at: float = 0.0
+    expires_at: float = 0.0
+    cancelled: bool = False
+
+
+# ---------------------------------------------------------------------------
 # Audit log & single-use button-only approval queue
 # ---------------------------------------------------------------------------
 
@@ -1714,6 +1848,11 @@ class PendingApproval:
     status: Literal["pending", "approved", "denied", "blocked", "expired"] = "pending"
     result: str = ""
     runner: Callable[[], str] | None = None
+    kind: Literal["tool", "pilot_task"] = "tool"
+    goal: str = ""
+    target_app: str = ""
+    planned_steps: list[str] = field(default_factory=list)
+    max_clicks: int = 0
 
     def to_public_dict(self) -> dict[str, Any]:
         return {
@@ -1728,6 +1867,11 @@ class PendingApproval:
             "expires_at": self.expires_at,
             "status": self.status,
             "result": self.result,
+            "kind": self.kind,
+            "goal": self.goal,
+            "target_app": self.target_app,
+            "planned_steps": list(self.planned_steps),
+            "max_clicks": self.max_clicks,
         }
 
 
@@ -1738,7 +1882,70 @@ class FirewallStore:
         self.ttl_s = ttl_s
         self._lock = threading.Lock()
         self._pending: dict[str, PendingApproval] = {}
+        self._grants: dict[str, PilotTaskGrant] = {}
         self._log: collections.deque[dict[str, Any]] = collections.deque(maxlen=max_log)
+
+    def grant_pilot_task(
+        self,
+        *,
+        conv: str,
+        goal: str,
+        target_app: str,
+        max_clicks: int = 5,
+        ttl_s: float | None = None,
+    ) -> PilotTaskGrant:
+        now = time.time()
+        grant = PilotTaskGrant(
+            id=uuid.uuid4().hex[:12],
+            conv=conv,
+            goal=goal,
+            target_app=target_app,
+            max_clicks=max(1, min(int(max_clicks), 5)),
+            clicks_used=0,
+            created_at=now,
+            expires_at=now + (self.ttl_s if ttl_s is None else ttl_s),
+        )
+        with self._lock:
+            self._grants[conv] = grant
+        return grant
+
+    def get_pilot_grant(self, conv: str) -> PilotTaskGrant | None:
+        now = time.time()
+        with self._lock:
+            grant = self._grants.get(conv)
+            if grant is None:
+                return None
+            if grant.cancelled or now >= grant.expires_at:
+                del self._grants[conv]
+                return None
+            return grant
+
+    def consume_pilot_click(self, conv: str) -> tuple[bool, int, int]:
+        now = time.time()
+        with self._lock:
+            grant = self._grants.get(conv)
+            if grant is None or grant.cancelled or now >= grant.expires_at:
+                if grant is not None:
+                    del self._grants[conv]
+                return False, 0, 0
+            if grant.clicks_used >= grant.max_clicks:
+                return False, grant.clicks_used, grant.max_clicks
+            grant.clicks_used += 1
+            return True, grant.clicks_used, grant.max_clicks
+
+    def cancel_pilot_grants(self, conv: str | None = None) -> int:
+        with self._lock:
+            if conv is not None:
+                g = self._grants.pop(conv, None)
+                if g is not None:
+                    g.cancelled = True
+                    return 1
+                return 0
+            count = len(self._grants)
+            for g in self._grants.values():
+                g.cancelled = True
+            self._grants.clear()
+            return count
 
     def record(
         self,
@@ -1782,6 +1989,11 @@ class FirewallStore:
         said: str = "",
         source: InputSourceType = "user",
         runner: Callable[[], str] | None = None,
+        kind: Literal["tool", "pilot_task"] = "tool",
+        goal: str = "",
+        target_app: str = "",
+        planned_steps: list[str] | None = None,
+        max_clicks: int = 0,
     ) -> PendingApproval:
         if verdict.decision == "BLOCK":
             raise PermissionError("Refused to enqueue a BLOCK verdict for approval.")
@@ -1798,6 +2010,11 @@ class FirewallStore:
             created_at=now,
             expires_at=now + self.ttl_s,
             runner=runner,
+            kind=kind,
+            goal=goal,
+            target_app=target_app,
+            planned_steps=list(planned_steps or []),
+            max_clicks=max_clicks,
         )
         with self._lock:
             self._expire_locked(now)
@@ -1909,6 +2126,7 @@ class FirewallStore:
     def clear(self) -> None:
         with self._lock:
             self._pending.clear()
+            self._grants.clear()
             self._log.clear()
 
 

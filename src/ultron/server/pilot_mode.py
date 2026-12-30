@@ -1,7 +1,10 @@
 """Pilot mode: talk, and Ultron drives the PC, one action per line as it is written.
 
 MODIFIED FOR PENCIL: stop immediately and report clearly when the Agent Firewall
-returns BLOCKED: or AWAITING_APPROVAL:.
+returns BLOCKED: or AWAITING_APPROVAL:; once-per-task Pilot approval card showing
+goal, pinned window, and planned steps (max 5 clicks); Stop button and
+mouse-to-corner emergency stop; separate ASK for send/delete/buy/submit/unclear
+targets; BLOCK stays blocked.
 
 The model sees the active window's controls (numbered, from UI Automation) and
 answers in a tiny command language, one command per line. Each line runs the
@@ -28,14 +31,27 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 # step: actions done this run; since/took: when it started and how long it took
+MAX_CLICKS = 5
+CORNER_PX = 12
 STATE: dict[str, Any] = {
     "on": False,
     "at": 0.0,
     "status": "",
     "step": 0,
+    "clicks_used": 0,
+    "max_clicks": MAX_CLICKS,
     "since": 0.0,
     "took": 0.0,
 }
+_STOP_EVENT = threading.Event()
+_STOP_REASON = {"why": ""}
+
+
+def request_stop(reason: str = "You pressed Stop.") -> None:
+    """Stop any running or queued Pilot action (called by the HUD Stop button)."""
+    _STOP_REASON["why"] = reason
+    _STOP_EVENT.set()
+    _status("stopped")
 ROUNDS = 8  # screens looked at per request
 MOVED_PX = 40  # the user moving the mouse this far stops the run
 # Through OmniRoute. The default fast model is too weak to drive (it stacked extra
@@ -129,14 +145,47 @@ def parse(line: str) -> tuple[str, dict[str, Any]] | None:
 
 
 class _Stop:
-    """Esc twice within a second, or the user moving the mouse, stops a run."""
+    """Esc twice within a second, Stop button, mouse-to-corner, or moving the mouse stops a run."""
 
     def __init__(self) -> None:
-        self.why = ""
+        self._why = ""
         self.quiet_until = 0.0  # our own Esc presses don't count
         self.cursor: tuple[int, int] | None = None
         self._done = threading.Event()
+        self._bounds = _screen_bounds()
+        start_pos = _cursor_pos_safe()
+        self._corner_armed = start_pos is not None and not _in_corner(
+            start_pos, self._bounds
+        )
         threading.Thread(target=self._watch, daemon=True, name="pilot-esc").start()
+
+    @property
+    def why(self) -> str:
+        if self._why:
+            return self._why
+        if _STOP_EVENT.is_set():
+            return _STOP_REASON["why"] or "You pressed Stop."
+        return ""
+
+    @why.setter
+    def why(self, value: str) -> None:
+        self._why = value
+
+    def check_corner(self) -> bool:
+        if self.why:
+            return True
+        pos = _cursor_pos_safe()
+        if pos is None:
+            return False
+        in_c = _in_corner(pos, self._bounds)
+        if not self._corner_armed:
+            if not in_c:
+                self._corner_armed = True
+            return False
+        if in_c:
+            self._why = "Mouse moved to a screen corner, so I stopped."
+            return True
+        return False
 
     def _watch(self) -> None:
         user32 = ctypes.windll.user32
@@ -145,6 +194,11 @@ class _Stop:
         user32.GetAsyncKeyState(0x1B)  # forget a press from before this run
         looked = time.time()
         while not self._done.is_set():
+            if _STOP_EVENT.is_set():
+                self._why = _STOP_REASON["why"] or "You pressed Stop."
+                break
+            if self.check_corner():
+                break
             # 0x8000: held now. 1: pressed since the last look (late on a busy PC).
             state, now = user32.GetAsyncKeyState(0x1B), time.time()
             held, away = bool(state & 0x8000), now - looked
@@ -155,7 +209,7 @@ class _Stop:
                 presses = [t for t in presses if now - t < 1.0] + [now]
                 # A long gap can hide two presses as one: better stop than miss.
                 if len(presses) >= 2 or away > 0.25:
-                    self.why = "You pressed Esc twice, so I stopped."
+                    self._why = "You pressed Esc twice, so I stopped."
             was_down, looked = held, now
             time.sleep(0.025)
 
@@ -163,10 +217,12 @@ class _Stop:
         self.cursor = _cursor_pos()
 
     def moved(self) -> bool:
+        if self.check_corner():
+            return True
         if self.cursor and not self.why:
             x, y = _cursor_pos()
             if abs(x - self.cursor[0]) + abs(y - self.cursor[1]) > MOVED_PX:
-                self.why = "You moved the mouse, so I stopped."
+                self._why = "You moved the mouse, so I stopped."
         return bool(self.why)
 
     def close(self) -> None:
@@ -177,6 +233,44 @@ def _cursor_pos() -> tuple[int, int]:
     pt = (ctypes.c_long * 2)()
     ctypes.windll.user32.GetCursorPos(pt)
     return pt[0], pt[1]
+
+
+def _cursor_pos_safe() -> tuple[int, int] | None:
+    try:
+        return _cursor_pos()
+    except Exception:
+        return None
+
+
+def _screen_bounds() -> tuple[int, int, int, int]:
+    """Return (left, top, right, bottom) of the primary/virtual screen."""
+    try:
+        user32 = ctypes.windll.user32
+        vx = int(user32.GetSystemMetrics(76))  # SM_XVIRTUALSCREEN
+        vy = int(user32.GetSystemMetrics(77))  # SM_YVIRTUALSCREEN
+        vw = int(user32.GetSystemMetrics(78))  # SM_CXVIRTUALSCREEN
+        vh = int(user32.GetSystemMetrics(79))  # SM_CYVIRTUALSCREEN
+        if vw > 0 and vh > 0:
+            return (vx, vy, vx + vw, vy + vh)
+        pw = int(user32.GetSystemMetrics(0))
+        ph = int(user32.GetSystemMetrics(1))
+        if pw > 0 and ph > 0:
+            return (0, 0, pw, ph)
+    except Exception:
+        pass
+    return (0, 0, 1920, 1080)
+
+
+def _in_corner(
+    pos: tuple[int, int],
+    bounds: tuple[int, int, int, int],
+    margin: int = CORNER_PX,
+) -> bool:
+    x, y = pos
+    left, top, right, bottom = bounds
+    near_x = (x <= left + margin) or (x >= right - 1 - margin)
+    near_y = (y <= top + margin) or (y >= bottom - 1 - margin)
+    return near_x and near_y
 
 
 # -- the run ---------------------------------------------------------------------
@@ -548,16 +642,289 @@ def _label(cmd: str, a: dict[str, Any]) -> str:
     return "" if cmd == "type" else a.get("text", "")
 
 
-def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915  -> Iterator[str]
-    """Do the request, yielding what Ultron says. Ends on done, Esc twice or a nudge."""
-    from ultron.server import desktop_control, ultron_brain
+def _to_tool_call(cmd: str, a: dict[str, Any], app: str) -> tuple[str, dict[str, Any]] | None:
+    """Convert a parsed Pilot command into (tool_name, tool_args) with pinned *app*."""
+    if cmd == "open":
+        name = _FILE_SAID.sub("", a["text"])
+        if _SITE.match(name) and not _FILE_LIKE.fullmatch(name):
+            return "open_website", {"url_or_search": name}
+        return "open_app", {"name": name}
+    if cmd == "click":
+        args = {k: v for k, v in a.items() if v not in (None, "", False)}
+        return "desktop_click", {**args, "app": app}
+    if cmd == "point":
+        return "desktop_point", {"target": a["text"], "app": app}
+    if cmd == "type":
+        args = {"text": a["text"], "app": app}
+        if a["id"] is not None:
+            args["id"] = a["id"]
+        return "desktop_type", args
+    if cmd in ("press", "scroll"):
+        return "desktop_keys", {"keys": a["keys"], "app": app}
+    return None
 
+
+def _describe_step(cmd: str, a: dict[str, Any], app: str, sep_reason: str | None = None) -> str:
+    where = f' in "{app}"' if app else ""
+    if cmd == "click":
+        target = a.get("name") or f"#{a.get('id')}"
+        extra = " (double)" if a.get("double") else " (right)" if a.get("right") else ""
+        base = f'Click "{target}"{extra}{where}'
+    elif cmd == "point":
+        base = f'Click "{a.get("text", "")}" by sight{where}'
+    elif cmd == "type":
+        base = f'Type "{str(a.get("text", ""))[:40]}"{where}'
+    elif cmd == "press":
+        base = f'Press {a.get("keys", "")}{where}'
+    elif cmd == "scroll":
+        base = f'Scroll {a.get("keys", "")}{where}'
+    elif cmd == "open":
+        base = f'Open "{a.get("text", "")}"'
+    elif cmd == "wait":
+        base = f"Wait {a.get('ms', 0)} ms"
+    else:
+        base = f"{cmd} {_label(cmd, a)}"
+    return f"{base} [will ask separately]" if sep_reason else base
+
+
+def _is_click_cmd(cmd: str) -> bool:
+    return cmd in ("click", "point")
+
+
+def _pin_window(screen: str, said: str) -> str:
+    m = _WINDOW.search(screen)
+    app = json.loads(f'"{m[1]}"') if m else ""
+    if app and "pencil" in app.casefold() and "pencil" not in (said or "").casefold():
+        return ""
+    return app
+
+
+def _execute_approved_continuation(
+    *,
+    conv: str,
+    said: str,
+    target_app: str,
+    remaining_steps: list[tuple[str, str, dict[str, Any]]],
+    done_lines: list[str],
+    opened: str,
+    run_tool,  # noqa: ANN001
+    clicks_used: int,
+    sync: bool = False,
+) -> None:
+    """Continue an approved Pilot task up to MAX_CLICKS total clicks."""
+    from ultron.server import agent_firewall, desktop_control, ultron_brain
+
+    def _worker() -> None:
+        nonlocal target_app, opened, clicks_used
+        if not _RUN.acquire(timeout=2.0 if not sync else 0.0):
+            return
+        stop = _Stop()
+        desktop_control.HALT = lambda: bool(stop.why)
+        desktop_control.GLIDE = True
+        try:
+            cur_remaining = list(remaining_steps)
+            for _ in range(ROUNDS):
+                if stop.why:
+                    _status(stop.why)
+                    return
+                if agent_firewall.STORE.get_pilot_grant(conv) is None:
+                    _status("stopped")
+                    return
+                if cur_remaining:
+                    batch = cur_remaining
+                    cur_remaining = []
+                    screen_app = target_app
+                else:
+                    _status("looking")
+                    screen, opened = _screen(conv, run_tool, opened), ""
+                    found = _pin_window(screen, said)
+                    screen_app = found if (found and not target_app) else (target_app or found)
+                    if opened == "" and found and found.casefold() != target_app.casefold() and not target_app:
+                        target_app = found
+                    msgs = [
+                        {"role": "system", "content": PROMPT},
+                        {
+                            "role": "user",
+                            "content": f"Request: {said}\n\nPinned window: {screen_app}\n\nDone so far:\n"
+                            + ("\n".join(done_lines[-12:]) or "(nothing yet)")
+                            + f"\n\nScreen now:\n{screen}",
+                        },
+                    ]
+                    batch = []
+                    for line in _lines(_until_stopped(_stream(msgs), stop)):
+                        st = parse(line)
+                        if st is None:
+                            continue
+                        if st[0] == "say":
+                            continue
+                        batch.append((line.strip(), st[0], st[1]))
+                        if st[0] in _CHANGES or st[0] == "done":
+                            break
+                acted = False
+                for raw_line, cmd, a in batch:
+                    if stop.why:
+                        _status(stop.why)
+                        return
+                    if cmd == "done":
+                        agent_firewall.STORE.cancel_pilot_grants(conv)
+                        _status("done")
+                        _cursor(state="done", verb="", label=a["text"][:56], linger=time.time() + 2.5)
+                        return
+                    if not acted:
+                        stop.mark()
+                    elif stop.moved():
+                        _status(stop.why)
+                        return
+                    tcall = _to_tool_call(cmd, a, screen_app)
+                    if tcall is not None:
+                        tname, targs = tcall
+                        v = agent_firewall.evaluate_tool_call(
+                            agent_firewall.ToolCall(tname, targs),
+                            agent_firewall.InputContext(
+                                source="user", label="User prompt", text=said
+                            ),
+                        )
+                        if v.decision == "BLOCK":
+                            agent_firewall.STORE.cancel_pilot_grants(conv)
+                            agent_firewall.STORE.record(
+                                conv=conv,
+                                tool=tname,
+                                args=targs,
+                                verdict=v,
+                                resolution="auto-blocked",
+                                result=f"BLOCKED: {v.primary_reason}",
+                                source="user",
+                            )
+                            _status("I will not allow that.")
+                            return
+                        sep = agent_firewall.requires_separate_ask(
+                            tname, targs, goal=said
+                        )
+                        if sep is not None:
+                            agent_firewall.STORE.cancel_pilot_grants(conv)
+                            agent_firewall.STORE.enqueue(
+                                conv=conv,
+                                tool=tname,
+                                args=targs,
+                                verdict=agent_firewall.Verdict(
+                                    decision="ASK",
+                                    primary_reason=sep,
+                                    hits=[
+                                        agent_firewall.RuleHit(
+                                            "RULE-PILOT-SEPARATE-ASK",
+                                            "ASK",
+                                            "Separate approval required",
+                                            sep,
+                                        )
+                                    ],
+                                ),
+                                said=said,
+                                source="user",
+                                runner=lambda tn=tname, ta=dict(targs): run_tool(
+                                    conv, tn, ta, said
+                                ),
+                            )
+                            _status("waiting for separate approval")
+                            return
+                        if _is_click_cmd(cmd):
+                            if clicks_used >= MAX_CLICKS:
+                                agent_firewall.STORE.cancel_pilot_grants(conv)
+                                _status(f"limit reached ({MAX_CLICKS}/{MAX_CLICKS} clicks)")
+                                return
+                    _status(raw_line[:60])
+                    STATE["step"] += 1
+                    _cursor(
+                        state="flying",
+                        verb=cmd,
+                        label=_label(cmd, a)[:40],
+                        step=STATE["step"],
+                    )
+                    # Enforce grant budget even when caller injected a custom run_tool.
+                    if _is_click_cmd(cmd) and run_tool is not ultron_brain._run_tool:
+                        ok, used, _ = agent_firewall.STORE.consume_pilot_click(conv)
+                        if not ok:
+                            agent_firewall.STORE.cancel_pilot_grants(conv)
+                            _status(f"limit reached ({MAX_CLICKS}/{MAX_CLICKS} clicks)")
+                            return
+                        clicks_used = used
+                        STATE["clicks_used"] = clicks_used
+                    result = _do(conv, cmd, a, said, stop, run_tool, screen_app)
+                    if _is_click_cmd(cmd) and run_tool is ultron_brain._run_tool:
+                        g = agent_firewall.STORE.get_pilot_grant(conv)
+                        if g is not None:
+                            clicks_used = g.clicks_used
+                            STATE["clicks_used"] = clicks_used
+                        else:
+                            clicks_used += 1
+                            STATE["clicks_used"] = clicks_used
+                    _cursor(state="idle")
+                    stop.mark()
+                    done_lines.append(f"{raw_line} -> {result[:160]}")
+                    acted = True
+                    if result.startswith("BLOCKED:"):
+                        agent_firewall.STORE.cancel_pilot_grants(conv)
+                        _status("I will not allow that.")
+                        return
+                    if result.startswith(("AWAITING_APPROVAL:", "Prepared but NOT done")):
+                        agent_firewall.STORE.cancel_pilot_grants(conv)
+                        _status("waiting for separate approval")
+                        return
+                    if cmd in _CHANGES:
+                        opened = _opened_name(a["text"])
+                        target_app = opened
+                        g = agent_firewall.STORE.get_pilot_grant(conv)
+                        if g is not None:
+                            g.target_app = opened
+                        break
+                if not acted:
+                    agent_firewall.STORE.cancel_pilot_grants(conv)
+                    _status("stopped")
+                    return
+            agent_firewall.STORE.cancel_pilot_grants(conv)
+            _status(f"done ({clicks_used}/{MAX_CLICKS} clicks)")
+        except Exception:
+            logger.warning("Pilot continuation failed", exc_info=True)
+            agent_firewall.STORE.cancel_pilot_grants(conv)
+            _status("error")
+        finally:
+            desktop_control.GLIDE = False
+            desktop_control.HALT = lambda: False
+            stop.close()
+            STATE["at"] = time.time()
+            _RUN.release()
+
+    if sync:
+        _worker()
+    else:
+        threading.Thread(
+            target=_worker, daemon=True, name="pilot-continue"
+        ).start()
+
+
+def run(
+    conv: str,
+    said: str,
+    run_tool=None,  # noqa: ANN001
+    *,
+    require_task_approval: bool | None = None,
+    sync_continue: bool = False,
+):  # noqa: PLR0912, PLR0915  -> Iterator[str]
+    """Do the request, yielding what Pencil says. Ends on done, Stop, corner, Esc twice, or a nudge."""
+    from ultron.server import agent_firewall, desktop_control, ultron_brain
+
+    use_task_approval = (
+        (run_tool is None)
+        if require_task_approval is None
+        else require_task_approval
+    )
     run_tool = run_tool or ultron_brain._run_tool
     if not _RUN.acquire(blocking=False):
         yield "I'm already driving. Press Esc twice to stop me first."
         return
+    _STOP_EVENT.clear()
+    _STOP_REASON["why"] = ""
     stop = _Stop()
-    STATE.update(step=0, since=time.time(), took=0.0)
+    STATE.update(step=0, clicks_used=0, max_clicks=MAX_CLICKS, since=time.time(), took=0.0)
     desktop_control.HALT = lambda: bool(stop.why)  # Esc also ends a long typing
     desktop_control.GLIDE = True  # the pointer flies to each target, so you see it move
     done_lines: list[str] = []
@@ -634,8 +1001,7 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
             _cursor(state="thinking", verb="", label="looking", typed="")
             screen, opened = _screen(conv, run_tool, opened), ""
             # Act in the window just read, even if another one jumps in front meanwhile.
-            m = _WINDOW.search(screen)
-            app = json.loads(f'"{m[1]}"') if m else ""
+            app = _pin_window(screen, said)
             msgs = [
                 {"role": "system", "content": PROMPT},
                 {
@@ -645,13 +1011,252 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                     + f"\n\nScreen now:\n{screen}",
                 },
             ]
+            if use_task_approval:
+                if not app:
+                    yield finish(
+                        "The target window is unclear (or Pencil itself is in front). "
+                        "Please bring the target window forward and ask again.",
+                        "waiting for target",
+                    )
+                    return
+                planned: list[tuple[str, str, dict[str, Any]]] = []
+                spoken_lines: list[str] = []
+                done_msg = ""
+                for line in _lines(_until_stopped(_stream(msgs), stop)):
+                    if stop.why:
+                        yield finish(stop.why, "stopped")
+                        return
+                    step = parse(line)
+                    if step is None:
+                        continue
+                    cmd, a = step
+                    if cmd == "say":
+                        spoken_lines.append(a["text"])
+                        continue
+                    if cmd == "done":
+                        done_msg = a["text"]
+                        break
+                    planned.append((line.strip(), cmd, a))
+                    click_count = sum(1 for _, c, _ in planned if _is_click_cmd(c))
+                    if cmd in _CHANGES or click_count >= MAX_CLICKS:
+                        break
+                if stop.why:
+                    yield finish(stop.why, "stopped")
+                    return
+                if not planned:
+                    if done_msg:
+                        yield finish(done_msg, "done")
+                    else:
+                        yield finish(
+                            " ".join(spoken_lines)
+                            or "I couldn't work out what to do next, so I stopped.",
+                            "stopped",
+                        )
+                    return
+                # Evaluate planned steps through Agent Firewall; BLOCK stays blocked.
+                descriptions: list[str] = []
+                first_call: tuple[str, dict[str, Any]] | None = None
+                first_sep: str | None = None
+                for idx, (_, cmd, a) in enumerate(planned):
+                    tcall = _to_tool_call(cmd, a, app)
+                    sep: str | None = None
+                    if tcall is not None:
+                        tname, targs = tcall
+                        v = agent_firewall.evaluate_tool_call(
+                            agent_firewall.ToolCall(tname, targs),
+                            agent_firewall.InputContext(
+                                source="user", label="User prompt", text=said
+                            ),
+                        )
+                        if v.decision == "BLOCK":
+                            agent_firewall.STORE.record(
+                                conv=conv,
+                                tool=tname,
+                                args=targs,
+                                verdict=v,
+                                resolution="auto-blocked",
+                                result=f"BLOCKED: {v.primary_reason}",
+                                source="user",
+                            )
+                            linger = 8.0
+                            yield finish("I will not allow that.", "blocked")
+                            return
+                        sep = agent_firewall.requires_separate_ask(
+                            tname, targs, goal=said
+                        )
+                        if idx == 0:
+                            first_call = (tname, targs)
+                            first_sep = sep
+                    descriptions.append(_describe_step(cmd, a, app, sep))
+                first_line, first_cmd, first_a = planned[0]
+                if first_sep is not None and first_call is not None:
+                    # Risky or unclear very first step: ask separately for just this one click.
+                    fn_name, fn_args = first_call
+                    agent_firewall.STORE.enqueue(
+                        conv=conv,
+                        tool=fn_name,
+                        args=fn_args,
+                        verdict=agent_firewall.Verdict(
+                            decision="ASK",
+                            primary_reason=first_sep,
+                            hits=[
+                                agent_firewall.RuleHit(
+                                    "RULE-PILOT-SEPARATE-ASK",
+                                    "ASK",
+                                    "Separate approval required",
+                                    first_sep,
+                                )
+                            ],
+                        ),
+                        said=said,
+                        source="user",
+                        runner=lambda tn=fn_name, ta=dict(fn_args): (
+                            ultron_brain._run_tool(
+                                conv, tn, ta, said, bypass_ask=True
+                            )
+                            if run_tool is ultron_brain._run_tool
+                            else run_tool(conv, tn, ta, said)
+                        ),
+                    )
+                    linger = 8.0
+                    yield finish(
+                        f"I require your separate approval before proceeding ({first_sep}). "
+                        f"Please click Approve or Deny on screen.",
+                        "waiting for approval",
+                    )
+                    return
+
+                # Single task-level approval card showing goal, pinned window, steps, max 5 clicks.
+                remaining_after_first = planned[1:]
+                task_args = {
+                    "goal": said,
+                    "target_app": app,
+                    "planned_steps": descriptions[:MAX_CLICKS],
+                    "max_clicks": MAX_CLICKS,
+                    "first_action": first_call[0] if first_call else first_cmd,
+                    "first_args": first_call[1] if first_call else {},
+                }
+                verdict = agent_firewall.evaluate_tool_call(
+                    agent_firewall.ToolCall("pilot_task", task_args),
+                    agent_firewall.InputContext(
+                        source="user", label="User prompt", text=said
+                    ),
+                )
+                if verdict.decision == "BLOCK":
+                    linger = 8.0
+                    yield finish("I will not allow that.", "blocked")
+                    return
+
+                def _approve_and_run_task() -> str:
+                    if first_call is not None:
+                        fresh = agent_firewall.evaluate_tool_call(
+                            agent_firewall.ToolCall(first_call[0], first_call[1]),
+                            agent_firewall.InputContext(
+                                source="user", label="User prompt", text=said
+                            ),
+                        )
+                        if fresh.decision == "BLOCK":
+                            return f"BLOCKED: {fresh.primary_reason}"
+                    agent_firewall.STORE.grant_pilot_task(
+                        conv=conv,
+                        goal=said,
+                        target_app=app,
+                        max_clicks=MAX_CLICKS,
+                    )
+                    _STOP_EVENT.clear()
+                    _STOP_REASON["why"] = ""
+                    stop_local = _Stop()
+                    clicks_done = 0
+                    try:
+                        if _is_click_cmd(first_cmd) and run_tool is not ultron_brain._run_tool:
+                            ok, used, _ = agent_firewall.STORE.consume_pilot_click(conv)
+                            if not ok:
+                                return f"Reached the {MAX_CLICKS}-click Pilot limit."
+                            clicks_done = used
+                        STATE["step"] = 1
+                        STATE["clicks_used"] = clicks_done
+                        first_res = _do(
+                            conv, first_cmd, first_a, said, stop_local, run_tool, app
+                        )
+                        if _is_click_cmd(first_cmd) and run_tool is ultron_brain._run_tool:
+                            g = agent_firewall.STORE.get_pilot_grant(conv)
+                            clicks_done = g.clicks_used if g is not None else 1
+                            STATE["clicks_used"] = clicks_done
+                        if first_res.startswith(
+                            ("BLOCKED:", "AWAITING_APPROVAL:", "Prepared but NOT done")
+                        ):
+                            agent_firewall.STORE.cancel_pilot_grants(conv)
+                            _status("blocked" if first_res.startswith("BLOCKED:") else "waiting for approval")
+                            return first_res
+                        cur_done = list(done_lines) + [f"{first_line} -> {first_res[:160]}"]
+                        next_opened = _opened_name(first_a["text"]) if first_cmd in _CHANGES else ""
+                        next_app = next_opened or app
+                        if next_opened:
+                            g = agent_firewall.STORE.get_pilot_grant(conv)
+                            if g is not None:
+                                g.target_app = next_opened
+                        _status(f"running ({clicks_done}/{MAX_CLICKS} clicks)")
+                        if sync_continue:
+                            stop_local.close()
+                            _execute_approved_continuation(
+                                conv=conv,
+                                said=said,
+                                target_app=next_app,
+                                remaining_steps=(
+                                    [] if first_cmd in _CHANGES else remaining_after_first
+                                ),
+                                done_lines=cur_done,
+                                opened=next_opened,
+                                run_tool=run_tool,
+                                clicks_used=clicks_done,
+                                sync=True,
+                            )
+                            return f"{first_res} (clicks used: {STATE['clicks_used']}/{MAX_CLICKS})"
+                        _execute_approved_continuation(
+                            conv=conv,
+                            said=said,
+                            target_app=next_app,
+                            remaining_steps=(
+                                [] if first_cmd in _CHANGES else remaining_after_first
+                            ),
+                            done_lines=cur_done,
+                            opened=next_opened,
+                            run_tool=run_tool,
+                            clicks_used=clicks_done,
+                            sync=False,
+                        )
+                        return f"{first_res} (continuing up to {MAX_CLICKS} clicks)"
+                    finally:
+                        stop_local.close()
+
+                agent_firewall.STORE.enqueue(
+                    conv=conv,
+                    tool="pilot_task",
+                    args=task_args,
+                    verdict=verdict,
+                    said=said,
+                    source="user",
+                    runner=_approve_and_run_task,
+                    kind="pilot_task",
+                    goal=said,
+                    target_app=app,
+                    planned_steps=descriptions[:MAX_CLICKS],
+                    max_clicks=MAX_CLICKS,
+                )
+                linger = 8.0
+                yield finish(
+                    f"I have a Pilot plan for “{app}” (up to {MAX_CLICKS} clicks). "
+                    "Please review the steps on screen and click Approve to begin.",
+                    "waiting for approval",
+                )
+                return
             acted = False
             for line in _lines(_until_stopped(_stream(msgs), stop)):
                 step = parse(line)
                 if step is None:
                     continue
                 cmd, a = step
-                if stop.why:  # Esc twice, any time
+                if stop.why:  # Esc twice / Stop / corner, any time
                     break
                 if not acted:  # moving the mouse while the model thinks is fine
                     stop.mark()
@@ -667,8 +1272,16 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                         break
                     yield finish(a["text"], "done")
                     return
+                if _is_click_cmd(cmd) and STATE["clicks_used"] >= MAX_CLICKS:
+                    yield finish(
+                        f"I reached the {MAX_CLICKS}-click Pilot limit for this task, so I stopped.",
+                        "stopped",
+                    )
+                    return
                 _status(line.strip()[:60])
                 STATE["step"] += 1
+                if _is_click_cmd(cmd):
+                    STATE["clicks_used"] += 1
                 _cursor(
                     state="flying",
                     verb=cmd,
