@@ -1,4 +1,7 @@
-"""The orb's "ULTRON" label keeps its size relative to the orb at any display scale."""
+"""The orb's "PENCIL" serif label keeps its size relative to the orb at any display scale.
+
+MODIFIED FOR PENCIL: updated font family check to Georgia and added orb_frames check.
+"""
 
 from __future__ import annotations
 
@@ -24,7 +27,15 @@ def test_label_font_is_in_pixels(dpi):
 
 
 def test_label_matches_original_look_at_100_percent():
-    assert ultron_desktop.widget_label_font(96) == ("Segoe UI", -20, "bold")
+    assert ultron_desktop.widget_label_font(96) == ("Georgia", -20, "bold")
+
+
+@pytest.mark.parametrize("state", ["idle", "hearing", "speaking", "thinking", "blocked"])
+def test_orb_frames_render_procedurally(state):
+    frames = ultron_desktop.orb_frames(state, 96)
+    assert len(frames) >= 1
+    assert frames[0].size == (96, 96)
+    assert frames[0].mode == "RGBA"
 
 
 @pytest.mark.parametrize("dpi", DPIS)

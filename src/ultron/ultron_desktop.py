@@ -1124,40 +1124,99 @@ def float_hud(on: bool) -> None:
 
 
 def orb_frames(state: str, size: int):
-    """The floating orb: loops rendered from the HUD's v3 neural orb (scripts/make_widget_orb.py)."""
-    from PIL import Image, ImageOps, ImageSequence
+    """Original Pencil floating orb: ivory medallion with one antique-gold line.
 
-    look = {
-        "follow": "hearing",
-        "starting": "idle",
-        "paused": "idle",
-        "failed": "error",
-    }.get(state, state)
+    - idle / starting / paused: flat line
+    - hearing / follow / speaking: rippling wave
+    - thinking: looping infinity stroke
+    - blocked / error / failed: framed by a deep red ring (#8B1E24)
+    Zero Marvel or other franchise assets; drawn procedurally via PIL.
+    """
+    import math
+
+    from PIL import Image, ImageDraw
+
+    ss = 3
+    w = h = max(32, size) * ss
+    cx = cy = w / 2
+    r = w * 0.42
+    ivory = (250, 246, 238)
+    gold = (166, 124, 46)
+    crimson = (139, 30, 36)
+    muted_gold = (148, 134, 108)
+    dim = state in ("starting", "paused")
+    alert = state in ("blocked", "error", "failed")
+    stroke = crimson if alert else (muted_gold if dim else gold)
+    n_frames = 1 if state in ("idle", "starting", "paused") else 24
     frames = []
-    with Image.open(Path(__file__).with_name("widget_orb") / f"{look}.webp") as im:
-        for f in ImageSequence.Iterator(im):
-            f = f.convert("RGBA").resize((size, size), Image.LANCZOS)
-            if state in (
-                "starting",
-                "paused",
-            ):  # grey while starting up or with the mic off
-                f = Image.merge(
-                    "RGBA",
-                    (*ImageOps.grayscale(f).convert("RGB").split(), f.getchannel("A")),
+
+    for idx in range(n_frames):
+        phase = (idx / max(1, n_frames)) * math.tau
+        img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+
+        # Warm soft shadow + ivory medallion
+        d.ellipse(
+            (cx - r * 1.04, cy - r * 1.00, cx + r * 1.04, cy + r * 1.08),
+            fill=(62, 46, 22, 55),
+        )
+        d.ellipse(
+            (cx - r, cy - r, cx + r, cy + r),
+            fill=ivory + (250 if not dim else 210,),
+            outline=stroke + (220 if not dim else 150,),
+            width=max(2, round(ss * (3.2 if alert else 1.4))),
+        )
+        if alert:
+            d.ellipse(
+                (cx - r * 1.09, cy - r * 1.09, cx + r * 1.09, cy + r * 1.09),
+                outline=crimson + (140,),
+                width=max(2, round(ss * 1.3)),
+            )
+
+        # One antique-gold line across the medallion
+        lw = max(2, round(ss * 2.4))
+        if state == "thinking":
+            rx, ry = r * 0.62, r * 0.30
+            pts = []
+            for j in range(65):
+                a = (j / 64) * math.tau
+                denom = 1.0 + math.sin(a) ** 2
+                pts.append(
+                    (
+                        cx + rx * math.cos(a) / denom,
+                        cy + ry * math.sin(a) * math.cos(a) / denom,
+                    )
                 )
-            frames.append(f)
+            d.line(pts, fill=stroke + (85,), width=lw, joint="curve")
+            # Bright traveling segment around the same single loop
+            head = round((idx / n_frames) * 64)
+            seg = [pts[(head + k) % 64] for k in range(20)]
+            d.line(seg, fill=gold + (255,), width=max(lw + 1, round(ss * 2.9)), joint="curve")
+        elif state in ("hearing", "follow", "speaking"):
+            amp = r * (0.28 if state == "speaking" else 0.17)
+            freq = 3.0 if state == "speaking" else 2.0
+            pts = []
+            for j in range(49):
+                u = j / 48
+                x = cx - r * 0.66 + u * r * 1.32
+                env = math.sin(math.pi * u)
+                y = cy + env * amp * math.sin(u * math.pi * freq * 2 - phase)
+                pts.append((x, y))
+            d.line(pts, fill=stroke + (255,), width=lw, joint="curve")
+        else:
+            d.line(
+                (cx - r * 0.62, cy, cx + r * 0.62, cy),
+                fill=stroke + (255 if not dim else 170,),
+                width=lw,
+            )
+
+        frames.append(img.resize((size, size), Image.LANCZOS))
     return frames
 
 
 def widget_label_font(size: int) -> tuple[str, int, str]:
-    """Font for the "ULTRON" label under the orb, which is ``size`` pixels wide.
-
-    ``size`` is already scaled to real pixels for the display DPI. Tk reads a
-    positive font size as points and scales points by the DPI again, so the
-    size is given in pixels instead (a negative size). At 96 DPI the 15 pt
-    label is 20 px tall, and it keeps that share of the orb at any scale.
-    """
-    return ("Segoe UI", -max(13, round(size * 0.16 * 96 / 72)), "bold")
+    """Serif font for the "PENCIL" label under the orb, scaled once in pixels."""
+    return ("Georgia", -max(13, round(size * 0.16 * 96 / 72)), "bold")
 
 
 class Widget:
@@ -1165,17 +1224,18 @@ class Widget:
 
     KEY = "#010203"  # this colour is see-through on Windows (a dark square on Linux)
     ALPHA = {
-        "idle": 0.9,
+        "idle": 0.94,
         "follow": 1.0,
         "hearing": 1.0,
         "thinking": 1.0,
         "speaking": 1.0,
-        "paused": 0.55,
-        "error": 0.9,
-        "starting": 0.6,
-        "failed": 0.9,
+        "blocked": 1.0,
+        "paused": 0.65,
+        "error": 0.95,
+        "starting": 0.72,
+        "failed": 0.95,
     }
-    ACTIVE = ("hearing", "thinking", "speaking", "follow")
+    ACTIVE = ("hearing", "thinking", "speaking", "follow", "blocked")
     SIZE = 96
 
     def __init__(self, app: UltronApp):
@@ -1207,14 +1267,14 @@ class Widget:
         )
         self.canvas.pack()
         self.img = self.canvas.create_image(0, 0, anchor="nw")
-        # "ULTRON" under the orb — shadow first for legibility on any wallpaper.
+        # "PENCIL" under the ivory-and-gold orb in serif lettering.
         font = widget_label_font(self.SIZE)
         ty = self.SIZE + self.LABEL_H // 2
         self.canvas.create_text(
-            self.SIZE // 2 + 1, ty + 1, text="ULTRON", fill="#1a0202", font=font
+            self.SIZE // 2 + 1, ty + 1, text="PENCIL", fill="#f6efe0", font=font
         )
         self.canvas.create_text(
-            self.SIZE // 2, ty, text="ULTRON", fill="#ff3b2e", font=font
+            self.SIZE // 2, ty, text="PENCIL", fill="#a67c2e", font=font
         )
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         x, y = app.s.get("widget_pos") or (sw - self.SIZE - 24, sh - self.SIZE - 90)
@@ -1244,6 +1304,7 @@ class Widget:
                     "speaking",
                     "thinking",
                     "follow",
+                    "blocked",
                     "error",
                     "failed",
                 ):
@@ -1255,7 +1316,7 @@ class Widget:
         if IS_WIN:  # Pilot (and its pill) is Windows-only for now
             self._pill_init(tk, sw)
         self.menu = tk.Menu(self.win, tearoff=0)
-        self.menu.add_command(label="Open Ultron", command=open_hud)
+        self.menu.add_command(label="Open Pencil", command=open_hud)
         self.menu.add_command(label="Hide this widget", command=app.toggle_widget)
         for ev, fn in (
             ("<ButtonPress-1>", self._down),
@@ -1369,15 +1430,16 @@ class Widget:
 
 class UltronApp:
     COLORS = {
-        "idle": (255, 40, 30),
-        "follow": (255, 90, 40),
-        "hearing": (255, 70, 50),
-        "thinking": (255, 150, 30),
-        "speaking": (255, 30, 20),
-        "paused": (110, 110, 110),
-        "error": (180, 0, 200),
-        "starting": (110, 110, 110),
-        "failed": (180, 0, 200),
+        "idle": (166, 124, 46),
+        "follow": (196, 155, 69),
+        "hearing": (196, 155, 69),
+        "thinking": (125, 91, 28),
+        "speaking": (184, 138, 46),
+        "blocked": (139, 30, 36),
+        "paused": (148, 134, 108),
+        "error": (139, 30, 36),
+        "starting": (148, 134, 108),
+        "failed": (139, 30, 36),
     }
     # One line per brain mode from /v1/ultron/brain, for the tray tooltip and menu. What
     # "local" proves is who answers, not that nothing at all leaves: a vision question
@@ -1394,6 +1456,7 @@ class UltronApp:
         "hearing": "Pencil: hearing you",
         "thinking": "Pencil: thinking",
         "speaking": "Pencil: speaking",
+        "blocked": "Pencil: action blocked by firewall",
         "paused": "Pencil: microphone off",
         "error": "Pencil: microphone problem (see desktop.log)",
         "starting": "Pencil: starting up",
@@ -1421,8 +1484,8 @@ class UltronApp:
 
         img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
         d = ImageDraw.Draw(img)
-        d.ellipse((4, 4, 60, 60), outline=rgb + (255,), width=6)
-        d.ellipse((22, 22, 42, 42), fill=rgb + (255,))
+        d.ellipse((3, 3, 61, 61), fill=(250, 246, 238, 255), outline=rgb + (255,), width=5)
+        d.line((17, 32, 47, 32), fill=rgb + (255,), width=5)
         return img
 
     def set_state(self, state: str) -> None:
@@ -1455,6 +1518,8 @@ class UltronApp:
     def _events(self) -> None:
         """Speak reminders / morning brief and pause while the HUD listens."""
         vision = False
+        blocked_seen = 0.0
+        blocked_until = 0.0
         # one client: httpx.get sets up TLS each time, which cost 12% of a core while idle
         client = httpx.Client()
         while True:
@@ -1462,6 +1527,13 @@ class UltronApp:
                 d = client.get(
                     f"{API}/v1/ultron/events", params={"client": "desktop"}, timeout=5
                 ).json()
+                bat = float(d.get("blocked_at") or 0.0)
+                if blocked_seen > 0 and bat > blocked_seen:
+                    blocked_until = time.time() + 5.0
+                    self.set_state("blocked")
+                elif self.state == "blocked" and time.time() >= blocked_until:
+                    self.set_state("idle")
+                blocked_seen = max(blocked_seen, bat)
                 self.hud_listening = bool(d.get("hud_listening"))
                 vision = bool(d.get("vision_on"))
                 float_hud(vision and bool(d.get("vision_mini")))

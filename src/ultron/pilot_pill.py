@@ -1,6 +1,9 @@
 """Pilot mode's status pill, drawn with PIL: a dark glass capsule at the top of the
 screen with a turning reticle, the step it is on, the time and a scan line.
 
+MODIFIED FOR PENCIL: restyled to ivory and antique-gold with serif lettering and
+a deep red accent on blocked/error states. Zero Marvel/franchise assets.
+
 Drawn 3x larger and scaled down, so edges are smooth (Tk's own shapes are jagged).
 Everything outside the capsule is KEY, which the desktop window makes see-through.
 """
@@ -15,10 +18,10 @@ from PIL import Image, ImageDraw, ImageFont
 KEY = (1, 2, 3)  # the see-through colour of the desktop window
 W, H = 440, 44  # logical size; scaled by the screen's size factor
 SS = 3  # supersampling
-ACCENT = {  # by state: working/ready red, done green, stopped or waiting amber
-    "busy": (255, 59, 59),
-    "done": (46, 229, 157),
-    "halt": (255, 176, 46),
+ACCENT = {  # ivory & antique-gold palette; deep red on block/error
+    "busy": (166, 124, 46),
+    "done": (46, 111, 78),
+    "halt": (139, 30, 36),
 }
 
 
@@ -36,7 +39,7 @@ def _font(name: str, size: int, variation: str = "") -> ImageFont.FreeTypeFont:
 def mood(status: str) -> str:
     if status in ("done",):
         return "done"
-    if status in ("stopped", "error") or status.startswith("waiting"):
+    if status in ("stopped", "error", "blocked") or status.startswith("waiting"):
         return "halt"
     return "busy"
 
@@ -53,10 +56,10 @@ def render(status: str, step: int, secs: float, tick: int, scale: float) -> Imag
     working = mood(status) == "busy" and status not in ("ready", "")
     img = Image.new("RGB", (w, h), KEY)
 
-    # the capsule: a dark vertical gradient, masked to a rounded shape
+    # the capsule: a warm ivory gradient, masked to a rounded shape
     grad = Image.new("RGB", (1, h))
     for y in range(h):
-        grad.putpixel((0, y), _mix((22, 25, 31), (9, 10, 14), y / h))
+        grad.putpixel((0, y), _mix((252, 249, 242), (239, 231, 214), y / h))
     mask = Image.new("L", (w, h), 0)
     md = ImageDraw.Draw(mask)
     md.rounded_rectangle((0, 0, w - 1, h - 1), radius=h // 2, fill=255)
@@ -64,40 +67,35 @@ def render(status: str, step: int, secs: float, tick: int, scale: float) -> Imag
 
     d = ImageDraw.Draw(img)
     u = s  # one logical pixel
-    # rim: accent, softer when idle
-    rim = _mix((40, 44, 52), acc, 0.85 if working else 0.55)
+    # rim: antique gold (deep red on block/halt)
+    rim = _mix((200, 182, 146), acc, 0.9 if (working or mood(status) == "halt") else 0.55)
     d.rounded_rectangle(
         (u * 0.5, u * 0.5, w - u * 1.5, h - u * 1.5),
         radius=h // 2,
         outline=rim,
-        width=round(u * 1.2),
+        width=round(u * 1.4),
     )
 
-    # reticle: four arcs turning while it works, a pulsing core, four ticks
-    cx, cy, r = 24 * u, h / 2, 11 * u
-    spin = (tick * 9) % 360 if working else 0
-    for q in range(4):
-        a = spin + q * 90 + 15
-        d.arc(
-            (cx - r, cy - r, cx + r, cy + r), a, a + 60, fill=acc, width=round(u * 1.6)
-        )
-    for q in range(4):
-        ang = math.radians(q * 90 + 45)
-        x1, y1 = cx + math.cos(ang) * r * 0.55, cy + math.sin(ang) * r * 0.55
-        x2, y2 = cx + math.cos(ang) * r * 0.85, cy + math.sin(ang) * r * 0.85
-        d.line((x1, y1, x2, y2), fill=_mix(acc, (9, 10, 14), 0.35), width=round(u))
-    pulse = 0.5 + 0.5 * math.sin(tick * (0.9 if working else 0.3))
-    core = r * (0.2 + 0.08 * pulse)
-    d.ellipse((cx - core, cy - core, cx + core, cy + core), fill=acc)
+    # one gold line (ripples when busy, circled in deep red when halted/blocked)
+    cx, cy, r = 24 * u, h / 2, 10 * u
+    if mood(status) == "halt":
+        d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=acc, width=round(u * 2.0))
+    pts = []
+    for i in range(17):
+        t = i / 16
+        px = cx - r * 0.72 + t * r * 1.44
+        py = cy + (math.sin(t * math.pi * 2 + tick * 0.55) * r * 0.34 * math.sin(t * math.pi) if working else 0)
+        pts.append((px, py))
+    d.line(pts, fill=acc, width=round(u * 1.8), joint="curve")
 
-    # PILOT, letter-spaced
+    # PENCIL, letter-spaced serif
     x = 44 * u
-    title = _font("bahnschrift.ttf", round(15 * s), "SemiBold Condensed")
-    for ch in "PILOT":
-        d.text((x, cy), ch, font=title, fill=(242, 244, 248), anchor="lm")
+    title = _font("georgia.ttf", round(14 * s))
+    for ch in "PENCIL":
+        d.text((x, cy), ch, font=title, fill=(35, 28, 20), anchor="lm")
         x += d.textlength(ch, font=title) + 2.2 * u
     x += 9 * u
-    d.line((x, cy - 9 * u, x, cy + 9 * u), fill=(44, 48, 58), width=round(u))
+    d.line((x, cy - 9 * u, x, cy + 9 * u), fill=(195, 178, 145), width=round(u))
     x += 11 * u
 
     # right side: elapsed time, and the way out while it works
@@ -106,7 +104,7 @@ def render(status: str, step: int, secs: float, tick: int, scale: float) -> Imag
     right = w - 20 * u
     if secs > 0:
         d.text(
-            (right, cy), f"{secs:4.1f}s", font=mono, fill=(139, 147, 161), anchor="rm"
+            (right, cy), f"{secs:4.1f}s", font=mono, fill=(111, 98, 78), anchor="rm"
         )
         right -= d.textlength(f"{secs:4.1f}s", font=mono) + 10 * u
     if working:
@@ -115,11 +113,11 @@ def render(status: str, step: int, secs: float, tick: int, scale: float) -> Imag
         d.rounded_rectangle(
             (right - bw, cy - 8 * u, right, cy + 8 * u),
             radius=round(4 * u),
-            outline=(52, 56, 66),
+            outline=(176, 152, 108),
             width=round(u),
         )
         d.text(
-            (right - bw / 2, cy), label, font=small, fill=(110, 118, 131), anchor="mm"
+            (right - bw / 2, cy), label, font=small, fill=(111, 98, 78), anchor="mm"
         )
         right -= bw + 10 * u
 
@@ -131,9 +129,9 @@ def render(status: str, step: int, secs: float, tick: int, scale: float) -> Imag
     text = status or "ready"
     while text and d.textlength(text, font=mono) > right - x:
         text = text[:-2] + "…"
-    d.text((x, cy), text, font=mono, fill=(199, 206, 217), anchor="lm")
+    d.text((x, cy), text, font=mono, fill=(58, 48, 34), anchor="lm")
 
-    # scan line along the bottom while it works
+    # subtle gold shimmer along the bottom while it works
     if working:
         span, y = w * 0.22, h - 3.2 * u
         head = (tick * 0.045 % 1.3 - 0.15) * w
@@ -142,7 +140,7 @@ def render(status: str, step: int, secs: float, tick: int, scale: float) -> Imag
             x0 = head - span * (1 - t)
             seg = (x0, y, x0 + span / 23 + 1, y + 1.4 * u)
             if h / 2 < seg[0] < w - h / 2:
-                d.rectangle(seg, fill=_mix((9, 10, 14), acc, t**2))
+                d.rectangle(seg, fill=_mix((239, 231, 214), acc, t**2))
 
     return img.resize((round(W * scale), round(H * scale)), Image.LANCZOS)
 

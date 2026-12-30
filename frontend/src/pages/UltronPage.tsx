@@ -1,4 +1,4 @@
-// MODIFIED FOR PENCIL: renamed user-facing labels to Pencil, switched wake phrase to "Wake up Pencil" with 20s follow-ups, added Agent Firewall Approve/Deny button panel, and preserved OpenUltron/OpenJarvis credits.
+// MODIFIED FOR PENCIL: ivory & antique-gold HUD, serif headings, single gold line centerpiece (flat/ripple/loop/deep-red ring on BLOCK), zero franchise assets, Agent Firewall Approve/Deny card, British voice & royal advisor tone, "Wake up Pencil" (20s follow-ups).
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { useNavigate } from 'react-router';
@@ -19,6 +19,7 @@ import { useSupporter } from '../lib/early';
 import { checkKey, saveKey } from '../lib/license';
 import { NeuralOrb } from '../lib/neuralOrb';
 import { UltronTour, VOICE } from '../components/UltronTour';
+import { PencilLine } from '../components/PencilLine';
 import { PhoneHud, PilotAbout, PilotButton, useBack, type PilotCard, type Sheet } from '../components/PhoneHud';
 import { notesSeen, unseenNotes, type Notes } from '../lib/releaseNotes';
 import { PhoneSettings, pageBefore, WhatsNew, type SettingsPage } from '../components/PhoneSettings';
@@ -55,13 +56,12 @@ type Look = 'orb' | 'humanoid';
 type Line = { role: 'user' | 'ultron' | 'system'; text: string; meta?: string };
 
 const ACCENTS = {
-  ultron: { label: 'Ultron red', c: '#ff2a1f' },
-  neon: { label: 'Neon blue', c: '#2f9bff' },
-  arc: { label: 'Arc cyan', c: '#3ee6ff' },
-  crimson: { label: 'Crimson', c: '#ff4d5e' },
-  gold: { label: 'Gold', c: '#ffc247' },
-  emerald: { label: 'Emerald', c: '#3dffa8' },
-  violet: { label: 'Violet', c: '#b388ff' },
+  gold: { label: 'Antique gold', c: '#a67c2e' },
+  bronze: { label: 'Burnished bronze', c: '#8c6239' },
+  ink: { label: 'Charcoal ink', c: '#2f2a24' },
+  sage: { label: 'Royal sage', c: '#3d6b52' },
+  navy: { label: 'Oxford navy', c: '#2c4263' },
+  crimson: { label: 'Deep crimson', c: '#8b1e24' },
 } as const;
 type Accent = keyof typeof ACCENTS;
 
@@ -101,7 +101,7 @@ export type Settings = {
 };
 
 const DEFAULTS: Settings = {
-  accent: 'ultron',
+  accent: 'gold',
   ears: 'browser',
   lang: 'en-IN',
   engine: 'ultron',
@@ -156,8 +156,9 @@ const HAS_BROWSER_VOICE = typeof speechSynthesis !== 'undefined';
 function loadSettings(): Settings {
   try {
     const saved = JSON.parse(localStorage.getItem('ultron.settings') || '{}');
-    // Ultron -> Ultron: move old saved settings onto Ultron's voice and colour once.
-    if (saved.ultron !== 2) Object.assign(saved, { ultron: 2, engine: 'ultron', accent: 'ultron' });
+    // Migrate legacy OpenUltron theme settings once to Pencil's ivory & antique-gold default.
+    if (saved.ultron !== 3) Object.assign(saved, { ultron: 3, engine: 'ultron', accent: 'gold', look: 'orb' });
+    if (!(saved.accent in ACCENTS)) saved.accent = 'gold';
     // An older build saved the humanoid as an orb style; it is a separate look now.
     if (saved.orb !== 'neural' && saved.orb !== 'classic') delete saved.orb;
     // Phone, once: everyone starts with the neural orb, then chooses their own default in Settings.
@@ -638,6 +639,8 @@ export function UltronPage() {
   const netErrRef = useRef(0); // consecutive "network" errors from the recognizer
   const bargeRef = useRef<() => void>(() => {}); // stop speaking + listen (set below)
   const [awakeUntil, setAwakeUntil] = useState(0);
+  const [blockedUntil, setBlockedUntil] = useState(0);
+  const blockedSeenRef = useRef(-1);
   const [heardLive, setHeardLive] = useState('');
   const [approvals, setApprovals] = useState<Array<{
     id: string;
@@ -1297,6 +1300,13 @@ export function UltronPage() {
             if (runId !== runIdRef.current) return;
             const o = orbRef.current;
             if (ev.type === 'effort') o.effort = ev.level;
+            else if ((ev as { type: string; status?: string }).type === 'firewall') {
+              if ((ev as { status?: string }).status === 'blocked') {
+                setBlockedUntil(Date.now() + 5000);
+                orbBeat('errorAt');
+              }
+              pollRef.current?.();
+            }
             else if (ev.type === 'tool') {
               o.tools = Math.max(0, o.tools + (ev.phase === 'start' ? 1 : -1));
               // Ultron is about to drive the PC: shrink the camera to a floating window.
@@ -1448,6 +1458,9 @@ export function UltronPage() {
           if (!onPhone() && (d?.look === 'humanoid' || d?.look === 'orb')) setLookState(d.look);
           setPilot(d?.pilot_on ? d.pilot_status || 'ready' : '');
           if (Array.isArray(d?.pending_approvals)) setApprovals(d.pending_approvals);
+          const bat = Number(d?.blocked_at ?? 0);
+          if (blockedSeenRef.current >= 0 && bat > blockedSeenRef.current) setBlockedUntil(Date.now() + 5000);
+          blockedSeenRef.current = bat;
           // "learn my voice" said to the desktop app: open the voice setup here
           const at = d?.voice_setup_at ?? 0;
           if (voiceSetupSeen.current >= 0 && at > voiceSetupSeen.current) setTour(VOICE);
@@ -1886,22 +1899,25 @@ export function UltronPage() {
 
   // ------------------------------------------------------------------- view
   const accent = ACCENTS[settings.accent].c;
+  const isBlocked = now.getTime() < blockedUntil;
   const listening = (!!streamRef.current || phoneEarsRef.current) && phase !== 'idle';
-  const statusText = {
-    idle: 'Standby',
-    listening:
-      settings.wakeWord && now.getTime() >= awakeUntil
-        ? 'Listening for “Wake up Pencil”'
-        : settings.wakeWord
-          ? `Listening · follow-up ${Math.max(0, Math.ceil((awakeUntil - now.getTime()) / 1000))}s`
-          : 'Listening',
-    thinking: 'Processing',
-    speaking: 'Speaking',
-  }[phase];
+  const statusText = isBlocked
+    ? 'Blocked'
+    : {
+        idle: 'Standby',
+        listening:
+          settings.wakeWord && now.getTime() >= awakeUntil
+            ? 'Listening for “Wake up Pencil”'
+            : settings.wakeWord
+              ? `Listening · follow-up ${Math.max(0, Math.ceil((awakeUntil - now.getTime()) / 1000))}s`
+              : 'Listening',
+        thinking: 'Thinking',
+        speaking: 'Speaking',
+      }[phase];
 
   return (
     <div
-      className={`jv ${onPhone() ? 'jv-phone' : ''} jv-${phase} jv-look-${shown} ${vision && !onPhone() && visionFloat === 'none' ? 'jv-vision-full' : ''} ${vision && visionFloat === 'app' ? 'jv-vision-mini' : ''}`}
+      className={`jv ${onPhone() ? 'jv-phone' : ''} jv-${phase}${isBlocked ? ' jv-blocked' : ''} jv-look-orb ${vision && !onPhone() && visionFloat === 'none' ? 'jv-vision-full' : ''} ${vision && visionFloat === 'app' ? 'jv-vision-mini' : ''}`}
       style={{ '--acc': accent } as React.CSSProperties}
     >
       {vision && onPhone() && <PhoneVision cam={cam} onCam={setCam} onExit={() => setVision(false)} onAsk={ask} />}
@@ -1912,19 +1928,10 @@ export function UltronPage() {
           miniRef={visionMini}
           busy={phase === 'thinking' || phase === 'speaking'}
           onGesture={(g) => {
-            if (g === 'stop') interrupt(); // open palm held while Ultron talks
+            if (g === 'stop') interrupt(); // open palm held while Pencil talks
             else void respond('What is this?'); // finger held up: ask about what's in view
           }}
         />
-      )}
-      {headKept.current && (
-        <div className="jv-humanoid" style={covered || look !== 'humanoid' ? { display: 'none' } : shown !== look ? { opacity: 0 } : undefined} aria-hidden>
-          <iframe ref={humanoidRef} src={`${humanoidOrigin}/sentinel/index.html`} title="Pencil humanoid" tabIndex={-1}
-            // its own opaque origin: code it loads from the CDN can never call Ultron's API
-            sandbox="allow-scripts"
-            // Android shows a blank white page until it has loaded
-            style={{ visibility: 'hidden' }} onLoad={(e) => { e.currentTarget.style.visibility = 'visible'; }} />
-        </div>
       )}
       <style>{CSS}</style>
       <div className="jv-grid" aria-hidden />
@@ -2099,18 +2106,9 @@ export function UltronPage() {
 
         <div className="jv-core-wrap">
           <button className="jv-core" onClick={onCore} aria-label={phase === 'idle' ? 'Start listening' : phase === 'listening' ? 'Stop listening' : 'Interrupt'}>
-            <svg viewBox="0 0 400 400" className="jv-rings" aria-hidden>
-              <g className="r1"><circle cx="200" cy="200" r="192" strokeWidth="9" strokeDasharray="1.4 5.3" opacity=".55" /></g>
-              <g className="r1"><circle cx="200" cy="200" r="192" strokeWidth="16" strokeDasharray="2.5 98" /></g>
-              <g className="r2"><circle cx="200" cy="200" r="172" strokeWidth="2.5" strokeDasharray="290 70" /></g>
-              <g className="r3"><circle cx="200" cy="200" r="156" strokeWidth="7" strokeDasharray="38 13" opacity=".3" /></g>
-              <g className="r4"><circle cx="200" cy="200" r="140" strokeWidth="1.5" strokeDasharray="210 230" /></g>
-              <g className="r5"><circle cx="200" cy="200" r="124" strokeWidth="3" strokeDasharray="60 120" opacity=".8" /></g>
-              <circle cx="200" cy="200" r="112" strokeWidth="1" opacity=".5" />
-              <g className="jv-spin"><circle cx="200" cy="200" r="132" strokeWidth="4" strokeDasharray="90 740" /></g>
-            </svg>
-            {/* remounted when the orb style changes: a canvas keeps its first context type */}
-            <canvas key={`${settings.orb}${orbRun}`} ref={canvasRef} className="jv-canvas" />
+            <PencilLine phase={phase} blocked={isBlocked} levelRef={levelRef} accent={accent} />
+            {/* hidden canvas kept mounted so mic VAD and audio-level loop keep running */}
+            <canvas key={`${settings.orb}${orbRun}`} ref={canvasRef} className="jv-canvas" style={{ opacity: 0, pointerEvents: 'none' }} aria-hidden />
           </button>
           <div className="jv-status" role="status">
             <span className="jv-dot" />
@@ -2355,31 +2353,31 @@ export function UltronPage() {
             transform: 'translateX(-50%)',
             zIndex: 60,
             width: 'min(560px, calc(100vw - 32px))',
-            background: '#1a120b',
-            border: '1px solid #d4a64a',
+            background: '#fffbf3',
+            border: '1.5px solid #a67c2e',
             borderRadius: 12,
-            padding: '14px 16px',
-            boxShadow: '0 12px 32px rgba(0,0,0,0.45)',
-            color: '#f7f2e8',
+            padding: '16px 18px',
+            boxShadow: '0 14px 36px rgba(62,46,22,0.16)',
+            color: '#231c14',
           }}
         >
           {approvals.slice(0, 1).map((a) => (
             <div key={a.id}>
-              <div style={{ fontSize: 12, letterSpacing: '0.08em', textTransform: 'uppercase', color: '#e6c26e', marginBottom: 4 }}>
-                Agent Firewall · ASK · {a.tool}
+              <div style={{ fontFamily: 'Georgia, "Palatino Linotype", serif', fontSize: 15, letterSpacing: '0.04em', color: '#7d5b1c', marginBottom: 6 }}>
+                Approval Requested · {a.tool}
               </div>
-              <div style={{ fontSize: 14, marginBottom: 6 }}>{a.primary_reason}</div>
+              <div style={{ fontSize: 14, marginBottom: 8, lineHeight: 1.5 }}>{a.primary_reason}</div>
               {Object.keys(a.args ?? {}).length > 0 && (
-                <pre style={{ fontSize: 11, opacity: 0.85, maxHeight: 72, overflow: 'auto', margin: '0 0 10px', whiteSpace: 'pre-wrap' }}>
+                <pre style={{ fontSize: 11, background: '#f4ecdc', border: '1px solid rgba(166,124,46,0.25)', borderRadius: 6, padding: '6px 8px', maxHeight: 72, overflow: 'auto', margin: '0 0 12px', whiteSpace: 'pre-wrap', color: '#463826' }}>
                   {JSON.stringify(a.args)}
                 </pre>
               )}
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   disabled={approvalBusy === a.id}
                   onClick={() => void decideApproval(a.id, true)}
-                  style={{ background: '#b88a2e', color: '#fff', border: 'none', borderRadius: 6, padding: '6px 14px', fontWeight: 600, cursor: 'pointer' }}
+                  style={{ background: '#a67c2e', color: '#fffdf8', border: 'none', borderRadius: 6, padding: '7px 16px', fontWeight: 600, cursor: 'pointer' }}
                 >
                   Approve
                 </button>
@@ -2387,11 +2385,11 @@ export function UltronPage() {
                   type="button"
                   disabled={approvalBusy === a.id}
                   onClick={() => void decideApproval(a.id, false)}
-                  style={{ background: '#7f1d1d', color: '#fff', border: 'none', borderRadius: 6, padding: '6px 14px', fontWeight: 600, cursor: 'pointer' }}
+                  style={{ background: '#8b1e24', color: '#fffdf8', border: 'none', borderRadius: 6, padding: '7px 16px', fontWeight: 600, cursor: 'pointer' }}
                 >
                   Deny
                 </button>
-                <span style={{ fontSize: 11, opacity: 0.7 }}>
+                <span style={{ fontSize: 11, color: '#6f624e' }}>
                   {a.rule_ids.join(', ')} (voice cannot approve)
                 </span>
               </div>
@@ -2527,22 +2525,9 @@ export function UltronPage() {
             </fieldset>
 
             <label>
-              <span>Look</span>
-              <Tip text="How Pencil looks on screen: the orb, or the full-screen humanoid sentinel.">
-                <select value={look} onChange={(e) => setLook(e.target.value as Look)}>
-                  <option value="orb">Orb</option>
-                  <option value="humanoid">Humanoid (Sentinel hologram, full screen)</option>
-                </select>
-              </Tip>
-            </label>
-
-            <label>
-              <span>Core</span>
-              <Tip text="The orb renderer. Neural orb is the WebGL particle cloud; Classic web is lighter and needs no WebGL.">
-                <select value={settings.orb} onChange={(e) => update({ orb: e.target.value as Settings['orb'] })}>
-                  <option value="neural">Neural orb (red dust cloud, reacts to every state)</option>
-                  <option value="classic">Classic web (lighter, no WebGL)</option>
-                </select>
+              <span>Visual centerpiece</span>
+              <Tip text="Pencil's original ivory and antique-gold single line: flat when idle, ripples when listening or speaking, loops when thinking, deep red ring on BLOCK.">
+                <input value="One Gold Line (Ivory & Antique Gold)" readOnly aria-label="Visual centerpiece" />
               </Tip>
             </label>
 
@@ -2907,147 +2892,123 @@ function Meter({ label, pct, value, spark, mini, warn = 'high' }: { label: strin
 }
 
 const CSS = `
-.jv{--bg:#070203;--panel:rgba(18,4,6,.42);--line:color-mix(in srgb,var(--acc) 28%,transparent);--text:#ffe8e4;--muted:#c49a95;
+.jv{--bg:#faf6ee;--panel:rgba(255,252,245,.86);--line:rgba(154,120,56,.28);--text:#231c14;--muted:#6f624e;--block:#8b1e24;
+  --serif:Georgia,"Palatino Linotype","Book Antiqua","Times New Roman",serif;
   position:fixed;inset:0;display:flex;flex-direction:column;overflow:hidden;color:var(--text);
-  background:radial-gradient(ellipse at 50% 45%,color-mix(in srgb,var(--acc) 14%,#160405) 0%,var(--bg) 55%,#000 100%);
-  font:15px/1.5 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+  background:radial-gradient(ellipse at 50% 42%,#fffdf8 0%,#f6efe0 58%,#ebe1cc 100%);
+  font:15px/1.55 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 .jv *{box-sizing:border-box}
-.jv-grid{position:absolute;inset:0;pointer-events:none;
-  background-image:linear-gradient(color-mix(in srgb,var(--acc) 6%,transparent) 1px,transparent 1px),linear-gradient(90deg,color-mix(in srgb,var(--acc) 6%,transparent) 1px,transparent 1px);
-  background-size:56px 56px;mask-image:radial-gradient(ellipse at center,#000 25%,transparent 75%)}
-.jv-credit{display:block;margin-top:6px;font:11px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.08em;color:var(--muted);text-decoration:none;opacity:.8}
+.jv-grid{position:absolute;inset:14px;pointer-events:none;border:1px solid color-mix(in srgb,var(--acc) 22%,transparent);border-radius:18px;
+  box-shadow:inset 0 0 0 6px transparent,inset 0 0 0 7px color-mix(in srgb,var(--acc) 10%,transparent)}
+.jv-credit{display:block;margin-top:6px;font:11px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.06em;color:var(--muted);text-decoration:none;opacity:.85}
 .jv-credit:hover{color:var(--acc);opacity:1}
 .jv-deps{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:8px;font:11px/1.5 "Cascadia Mono",Consolas,monospace;color:var(--muted)}
 .jv-deps span{white-space:nowrap}
-.jv-deps .ok{color:var(--acc)}
+.jv-deps .ok{color:color-mix(in srgb,var(--acc) 85%,#2f220c)}
 .jv-deps .off{color:var(--muted);opacity:.8}
-.jv-deps .bad{color:#ff6b5e}
+.jv-deps .bad{color:var(--block)}
 .jv-panel.jv-bill{position:relative;display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:40px;align-items:center;width:min(900px,calc(100% - 32px));max-height:calc(100% - 32px);overflow-y:auto;padding:36px 40px;color:var(--text)}
 .jv-panel.jv-bill::after{bottom:0;right:0}.jv-bill-x{position:absolute;top:12px;right:12px;z-index:1}
-.jv-receipt{--z:7px;background:#f7f1e6;color:#241c19;font:13px/1.6 "Cascadia Mono",Consolas,monospace;padding:24px 24px 32px;transform:rotate(-2deg);-webkit-mask:conic-gradient(from -45deg at bottom,#0000,#000 1deg 89deg,#0000 90deg) 50%/calc(2*var(--z)) 100%;mask:conic-gradient(from -45deg at bottom,#0000,#000 1deg 89deg,#0000 90deg) 50%/calc(2*var(--z)) 100%}
-.jv-receipt b{display:block;text-align:center;font-size:22px;letter-spacing:.24em;margin-right:-.24em}.jv-receipt p{margin:0;text-align:center}
-.jv-receipt dl{margin:12px 0 0;padding-top:12px;border-top:2px dashed #b5a798}.jv-receipt dl div{display:flex;justify-content:space-between;gap:12px}.jv-receipt dd{margin:0}
+.jv-receipt{--z:7px;background:#fffdf8;color:#231c14;border:1px solid var(--line);font:13px/1.6 "Cascadia Mono",Consolas,monospace;padding:24px 24px 32px;transform:rotate(-1.5deg)}
+.jv-receipt b{display:block;text-align:center;font:600 22px var(--serif);letter-spacing:.18em}.jv-receipt p{margin:0;text-align:center}
+.jv-receipt dl{margin:12px 0 0;padding-top:12px;border-top:1px dashed var(--line)}.jv-receipt dl div{display:flex;justify-content:space-between;gap:12px}.jv-receipt dd{margin:0}
 .jv-receipt .jv-owe{font-size:24px;font-weight:700;margin-bottom:6px}
-.jv-bill-ask{display:flex;flex-direction:column;gap:14px;min-width:0}.jv-bill .jv-bill-ask h2{margin:0;font:650 32px/1.15 "Segoe UI",system-ui,sans-serif;letter-spacing:-.02em;text-transform:none;color:var(--text);text-wrap:balance}
-.jv-bill-ask p{margin:0;font-size:15px;color:color-mix(in srgb,var(--text) 80%,transparent);overflow-wrap:anywhere}.jv-bill-ask img{width:150px;height:150px;flex:none;border-radius:10px}
-.jv-tips{display:flex;gap:10px}.jv-tips button{flex:1;min-width:0;padding:10px 4px;border:1.5px solid var(--line);border-radius:12px;background:none;color:var(--text);font:650 19px "Segoe UI",system-ui,sans-serif;cursor:pointer}
-.jv-tips small{display:block;font-weight:400;font-size:12px;color:color-mix(in srgb,var(--text) 75%,transparent)}.jv-tips button:first-child small{height:17px;line-height:17px}.jv-tips [aria-pressed=true]{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 22%,transparent)}
-.jv-bill-free{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.jv-bill .jv-reset{display:inline-flex;align-items:center;justify-content:center;padding:0 16px;font-size:13px;text-decoration:none;color:var(--text)}
+.jv-bill-ask{display:flex;flex-direction:column;gap:14px;min-width:0}.jv-bill .jv-bill-ask h2{margin:0;font:600 30px/1.18 var(--serif);text-transform:none;color:var(--text);text-wrap:balance}
+.jv-bill-ask p{margin:0;font-size:15px;color:var(--muted);overflow-wrap:anywhere}.jv-bill-ask img{width:150px;height:150px;flex:none;border-radius:10px}
+.jv-tips{display:flex;gap:10px}.jv-tips button{flex:1;min-width:0;padding:10px 4px;border:1px solid var(--line);border-radius:10px;background:#fffdf8;color:var(--text);font:600 18px var(--serif);cursor:pointer}
+.jv-tips small{display:block;font:400 12px "Segoe UI",system-ui,sans-serif;color:var(--muted)}.jv-tips button:first-child small{height:17px;line-height:17px}.jv-tips [aria-pressed=true]{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 12%,#fffdf8)}
+.jv-bill-free{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding-top:14px;border-top:1px solid var(--line)}.jv-bill .jv-reset{display:inline-flex;align-items:center;justify-content:center;padding:0 16px;font-size:13px;text-decoration:none;color:var(--text)}
 .jv-pay{display:flex;gap:18px;align-items:center}.jv-pay>div{display:flex;flex-direction:column;align-items:flex-start;gap:10px;min-width:0}
-.jv-bill-free{padding-top:14px;border-top:1px solid var(--line)}
-.jv-hint a{color:color-mix(in srgb,var(--acc) 55%,#fff)}.jv-later{align-self:flex-start;padding:0;background:none;border:none;color:var(--muted);text-decoration:underline dotted;cursor:pointer;font:inherit;font-size:13px}
-@media(max-width:720px){.jv-panel.jv-bill{grid-template-columns:minmax(0,1fr);gap:12px;padding:16px 18px}.jv-receipt{width:calc(100% - 56px);padding:12px 16px 20px;font-size:11px;line-height:1.4}.jv-receipt b{font-size:16px}.jv-receipt dl{margin-top:6px;padding-top:6px}.jv-receipt .jv-owe{font-size:18px;margin:6px 0 0}.jv-receipt .jv-owe+p{display:none}.jv-bill-ask{gap:10px}.jv-bill .jv-bill-ask h2{font-size:21px}.jv-bill-ask p{font-size:13.5px}.jv-tips{gap:6px}.jv-tips button{padding:7px 2px;font-size:17px}.jv-pay{gap:12px}.jv-pay>div{gap:7px}.jv-bill-ask img{width:116px;height:116px}.jv-bill-free{gap:8px;padding-top:10px}.jv-bill .jv-bill-free .jv-reset{padding:0 11px;font-size:12px}}
-.jv-panel.jv-bill-footed{display:block}.jv-bill-footed .jv-bill-ask{margin-top:12px}.jv-bill-foot{position:sticky;bottom:-16px;margin:12px -18px -16px;padding:10px 18px 14px;background:linear-gradient(#0000,#170808 22%)}.jv-bill-foot .ph-start{width:100%;margin:0}
+.jv-hint a{color:var(--acc)}.jv-later{align-self:flex-start;padding:0;background:none;border:none;color:var(--muted);text-decoration:underline dotted;cursor:pointer;font:inherit;font-size:13px}
+@media(max-width:720px){.jv-panel.jv-bill{grid-template-columns:minmax(0,1fr);gap:12px;padding:16px 18px}.jv-receipt{width:calc(100% - 56px);padding:12px 16px 20px;font-size:11px;line-height:1.4}.jv-bill .jv-bill-ask h2{font-size:22px}}
+.jv-panel.jv-bill-footed{display:block}.jv-bill-footed .jv-bill-ask{margin-top:12px}.jv-bill-foot{position:sticky;bottom:-16px;margin:12px -18px -16px;padding:10px 18px 14px;background:linear-gradient(transparent,#faf6ee 28%)}.jv-bill-foot .ph-start{width:100%;margin:0}
 .jv-pair code{user-select:all;word-break:break-all;color:var(--acc)}
-.jv-splash{position:fixed;inset:0;z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:var(--bg);pointer-events:none;animation:jv-splash 2.6s ease forwards}
-.jv-splash .jv-brand{font-size:34px}
+.jv-splash{position:fixed;inset:0;z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:var(--bg);pointer-events:none;animation:jv-splash 2.4s ease forwards}
+.jv-splash .jv-brand{font-size:38px}
 .jv-splash .jv-url{text-transform:none;letter-spacing:.1em}
 @keyframes jv-splash{0%,75%{opacity:1}100%{opacity:0;visibility:hidden}}
 @media (prefers-reduced-motion:reduce){.jv-splash{display:none}}
-.jv-top{position:relative;display:flex;justify-content:space-between;align-items:center;padding:18px 24px}
-.jv-brand{font:600 20px/1 "Cascadia Mono",Consolas,ui-monospace,monospace;letter-spacing:.42em;color:var(--acc);text-shadow:0 0 14px color-mix(in srgb,var(--acc) 60%,transparent)}
-.jv-sub{margin-top:6px;font:12px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
+.jv-top{position:relative;display:flex;justify-content:space-between;align-items:center;padding:24px 32px 16px;z-index:2}
+.jv-brand{font:600 26px/1.1 var(--serif);letter-spacing:.34em;color:var(--text)}
+.jv-sub{margin-top:6px;font:11px/1.2 "Cascadia Mono",Consolas,monospace;letter-spacing:.18em;text-transform:uppercase;color:var(--muted)}
 .jv-top-right{display:flex;align-items:center;gap:10px}
-.jv-clock{display:flex;flex-direction:column;align-items:flex-end;margin-right:8px;font-family:"Cascadia Mono",Consolas,monospace}
-.jv-clock span{font-size:22px;letter-spacing:.06em}
-.jv-clock small{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.15em}
-/* Blue keeps "this PC answers" distinct from the accent red used for actions;
-   green is a reachable cloud, amber is both (cloud first, local behind it). */
-.jv-mode{--mode:#7aa2ff;padding:6px 10px;border:1px solid color-mix(in srgb,var(--mode) 55%,transparent);
-  border-radius:999px;background:color-mix(in srgb,var(--mode) 12%,transparent);color:var(--mode);
-  font:600 11px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.18em;text-transform:uppercase;white-space:nowrap}
-.jv-mode-hybrid{--mode:#f0b429}
-.jv-mode-cloud{--mode:#4ade80}
-.jv-icon{display:grid;place-items:center;width:44px;height:44px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--text);cursor:pointer;transition:background .2s,border-color .2s}
-.jv-icon:hover:not(:disabled){background:color-mix(in srgb,var(--acc) 14%,transparent);border-color:var(--acc)}
-.jv-icon:disabled{opacity:.4;cursor:default}
+.jv-clock{display:flex;flex-direction:column;align-items:flex-end;margin-right:8px;font-family:var(--serif);color:var(--text)}
+.jv-clock span{font-size:22px;letter-spacing:.04em}
+.jv-clock small{font:11px "Cascadia Mono",Consolas,monospace;color:var(--muted);text-transform:uppercase;letter-spacing:.12em}
+.jv-mode{--mode:#2c4263;padding:6px 12px;border:1px solid color-mix(in srgb,var(--mode) 40%,transparent);
+  border-radius:999px;background:color-mix(in srgb,var(--mode) 8%,#fffdf8);color:var(--mode);
+  font:600 10px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.18em;text-transform:uppercase;white-space:nowrap}
+.jv-mode-hybrid{--mode:#9c6e18}
+.jv-mode-cloud{--mode:#2e6f4e}
+.jv-icon{display:grid;place-items:center;width:42px;height:42px;border:1px solid var(--line);border-radius:999px;background:rgba(255,252,245,.75);color:var(--text);cursor:pointer;transition:background .2s,border-color .2s,color .2s}
+.jv-icon:hover:not(:disabled){background:color-mix(in srgb,var(--acc) 12%,#fffdf8);border-color:var(--acc);color:var(--acc)}
+.jv-icon:disabled{opacity:.38;cursor:default}
 .jv button:focus-visible,.jv input:focus-visible,.jv select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-.jv-stage{position:relative;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:0 24px}
-/* One banner, between the header and the stage, only while the server is refusing: it
-   names the fix instead of repeating the failure for every poll. It sits in the flow
-   rather than on top of the HUD so it can never cover the transcript or the core; the
-   stacking context only matters in a window squashed shorter than the core is tall, where
-   the core overflows its stage upwards and the message must still be the thing on top.
-   Amber, not red: nothing has been lost yet. */
+.jv-stage{position:relative;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:0 32px;z-index:1}
 .jv-dead{position:relative;z-index:5;flex:none;align-self:center;margin:2px 24px 0;max-width:min(680px,calc(100% - 48px));
-  padding:9px 14px;border:1px solid color-mix(in srgb,#f0b429 55%,transparent);border-radius:10px;
-  background:color-mix(in srgb,#f0b429 14%,#12040a);color:var(--text);font-size:13px;text-align:center}
-.jv-dead b{color:#f0b429}
-.jv-dead code{margin-left:4px;padding:1px 5px;border-radius:5px;background:rgba(0,0,0,.35);font:12px "Cascadia Mono",Consolas,monospace}
-.jv-panel{display:flex;flex-direction:column;min-height:0;padding:14px 16px;border:1px solid var(--line);border-radius:14px;background:linear-gradient(160deg,color-mix(in srgb,var(--acc) 7%,transparent),transparent 45%),var(--panel);backdrop-filter:blur(10px) saturate(1.2);box-shadow:0 10px 40px rgba(0,0,0,.45),inset 0 1px 0 color-mix(in srgb,var(--acc) 18%,transparent);position:relative;transition:padding .3s ease,box-shadow .3s ease}
-.jv-panel::before,.jv-panel::after{content:"";position:absolute;width:14px;height:14px;border-color:var(--acc);border-style:solid}
-.jv-panel::before{top:-1px;left:-1px;border-width:2px 0 0 2px;border-top-left-radius:14px}
-.jv-panel::after{bottom:-1px;right:-1px;border-width:0 2px 2px 0;border-bottom-right-radius:14px}
-.jv-panel h2{margin:0 0 12px;font:600 12px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.3em;text-transform:uppercase;color:var(--acc)}
-.jv-log{position:absolute;top:8px;left:24px;width:min(340px,27vw);max-height:calc(100% - 16px)}
-.jv-right{position:absolute;top:8px;right:24px;bottom:8px;width:min(320px,26vw);display:flex;flex-direction:column;gap:12px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;padding-bottom:8px;mask-image:linear-gradient(#000 calc(100% - 24px),transparent)}
+  padding:9px 14px;border:1px solid color-mix(in srgb,var(--acc) 60%,transparent);border-radius:10px;
+  background:#fff8ea;color:var(--text);font-size:13px;text-align:center}
+.jv-dead b{color:var(--acc)}
+.jv-dead code{margin-left:4px;padding:1px 5px;border-radius:5px;background:#efe6d4;font:12px "Cascadia Mono",Consolas,monospace}
+.jv-panel{display:flex;flex-direction:column;min-height:0;padding:16px 18px;border:1px solid var(--line);border-radius:12px;background:var(--panel);backdrop-filter:blur(8px);box-shadow:0 12px 34px rgba(62,46,22,.07);position:relative;transition:padding .3s ease,box-shadow .3s ease}
+.jv-panel::before,.jv-panel::after{content:"";position:absolute;width:12px;height:12px;border-color:var(--acc);border-style:solid;opacity:.75}
+.jv-panel::before{top:-1px;left:-1px;border-width:1.5px 0 0 1.5px;border-top-left-radius:12px}
+.jv-panel::after{bottom:-1px;right:-1px;border-width:0 1.5px 1.5px 0;border-bottom-right-radius:12px}
+.jv-panel h2{margin:0 0 12px;font:600 17px/1.1 var(--serif);letter-spacing:.06em;color:var(--text)}
+.jv-log{position:absolute;top:12px;left:32px;width:min(340px,26vw);max-height:calc(100% - 24px)}
+.jv-right{position:absolute;top:12px;right:32px;bottom:12px;width:min(320px,25vw);display:flex;flex-direction:column;gap:12px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;padding-bottom:8px}
 .jv-right>.jv-panel{flex:none}
 .jv-log-body{overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding-right:6px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
-.jv-line{flex:none;margin:0;font-size:15px;line-height:1.55}
-.jv-line b{display:block;font:600 11px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
+.jv-line{flex:none;margin:0;font-size:15px;line-height:1.58;color:var(--text)}
+.jv-line b{display:block;font:600 11px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.18em;text-transform:uppercase;color:var(--muted)}
 .jv-ultron b{color:var(--acc)}
-.jv-system{color:#ffb4a8;font-size:13px}
+.jv-system{color:var(--block);font-size:13px}
 .jv-hint{margin:0;color:var(--muted);font-size:14px}
 .jv-dots{animation:jv-blink 1s steps(2) infinite}
 .jv-sys{flex:none}
-.jv-sys dd{font-size:12px}
+.jv-sys dd{font-size:12px;color:var(--text)}
 .jv-sys dl{display:grid;grid-template-columns:auto 1fr;gap:5px 12px;margin:12px 0 0;padding-top:10px;border-top:1px solid var(--line);font-size:13px}
-.jv-sys dt{color:var(--muted);font:11px/1.7 "Cascadia Mono",Consolas,monospace;letter-spacing:.14em;text-transform:uppercase}
+.jv-sys dt{color:var(--muted);font:10px/1.9 "Cascadia Mono",Consolas,monospace;letter-spacing:.14em;text-transform:uppercase}
 .jv-sys dd{margin:0;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .jv-sev-row{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 10px}
 .jv-sev{font:600 10px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;padding:4px 7px;border-radius:6px;border:1px solid currentColor;white-space:nowrap}
-.jv-finds{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px;max-height:200px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.jv-finds{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px;max-height:200px;overflow-y:auto}
 .jv-find{flex:none;display:grid;grid-template-columns:10px 1fr auto;align-items:center;gap:8px;font-size:12px}
 .jv-find-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .jv-find-target{color:var(--muted);font:11px/1.4 "Cascadia Mono",Consolas,monospace;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.jv-sev-dot{width:9px;height:9px;border-radius:50%;background:currentColor;box-shadow:0 0 8px currentColor}
-.jv-sev-critical{color:#ff3b3b}
-.jv-sev-high{color:#ff6b3d}
-.jv-sev-medium{color:#ffb13d}
-.jv-sev-low{color:#ffe14d}
-.jv-sev-info{color:#8fb9c9}
+.jv-sev-dot{width:9px;height:9px;border-radius:50%;background:currentColor}
+.jv-sev-critical{color:#8b1e24}.jv-sev-high{color:#b34721}.jv-sev-medium{color:#a67c2e}.jv-sev-low{color:#7d6b2d}.jv-sev-info{color:#2c4263}
 .jv-core-wrap{display:flex;flex-direction:column;align-items:center;gap:14px}
-.jv-core{position:relative;width:min(56vh,46vw,520px);aspect-ratio:1;padding:0;border:0;border-radius:50%;background:none;cursor:pointer}
-.jv-rings{position:absolute;inset:0;width:100%;height:100%;fill:none;stroke:var(--acc);overflow:visible;filter:drop-shadow(0 0 6px color-mix(in srgb,var(--acc) 55%,transparent))}
-.jv-rings g{transform-origin:200px 200px;will-change:transform}
+.jv-core{position:relative;width:min(52vh,44vw,440px);aspect-ratio:1;padding:0;border:0;border-radius:50%;background:none;cursor:pointer;display:grid;place-items:center}
+.pencil-line{width:100%;height:100%;display:block;overflow:visible}
+.pencil-block-halo{animation:pencil-ring-pulse 1.6s ease-out infinite}
+@keyframes pencil-ring-pulse{0%{opacity:.55;transform-origin:160px 160px;transform:scale(.96)}100%{opacity:0;transform-origin:160px 160px;transform:scale(1.12)}}
 .jv-canvas{position:absolute;inset:0;width:100%;height:100%}
-.jv-humanoid{position:absolute;inset:0;z-index:0;pointer-events:none}
 .jv-mode-pills{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
-.jv-vis-pill{display:inline-flex;align-items:center;gap:8px;padding:9px 18px;border-radius:999px;border:1px solid var(--acc);
-  background:rgba(0,0,0,.45);color:#fff;font:600 13px/1 inherit;letter-spacing:.08em;text-transform:uppercase;cursor:pointer}
-.jv-vis-pill:hover,.jv-vis-pill.jv-on{background:var(--acc);box-shadow:0 0 18px var(--acc)}
-.jv-icon-on{color:#fff;background:var(--acc)}
+.jv-vis-pill{display:inline-flex;align-items:center;gap:8px;padding:8px 16px;border-radius:999px;border:1px solid var(--line);
+  background:rgba(255,252,245,.85);color:var(--text);font:600 11px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.12em;text-transform:uppercase;cursor:pointer;transition:all .2s}
+.jv-vis-pill:hover,.jv-vis-pill.jv-on{background:var(--acc);border-color:var(--acc);color:#fffdf8}
+.jv-icon-on{color:#fffdf8;background:var(--acc);border-color:var(--acc)}
 .jv-vision-full{background:transparent}
-.jv-vision-full .jv-grid,.jv-vision-full .jv-humanoid{display:none}
+.jv-vision-full .jv-grid{display:none}
 .jv-vision-full .jv-stage{pointer-events:none;flex-direction:column;justify-content:flex-end;gap:14px;padding-bottom:14px}
 .jv-vision-full .jv-stage>*{pointer-events:auto}
 .jv-vision-full .jv-core,.jv-vision-full .jv-panel,.jv-vision-full .jv-right,.jv-vision-full .jv-live,.jv-vision-full .jv-credit,.jv-vision-full .jv-sub{display:none}
 .jv-vision-full .jv-stage .jv-core-wrap{align-self:center;margin-bottom:6px}
-.jv-vision-full .jv-status{background:rgba(0,0,0,.55);padding:6px 12px;border-radius:999px}
+.jv-vision-full .jv-status{background:rgba(250,246,238,.9);padding:6px 14px;border-radius:999px;border:1px solid var(--line)}
 .jv-vision-full .jv-captions{pointer-events:none}
 .jv-vision-full .jv-vis-help{bottom:104px}
 .jv-vision-mini>:not(.jv-vis){display:none!important}
-.jv-captions{z-index:2;width:min(760px,86vw);display:flex;flex-direction:column;gap:6px;align-items:center;
-  pointer-events:none;text-align:center}
-.jv-cap{margin:0;padding:8px 14px;border-radius:12px;background:rgba(0,0,0,.62);color:#fff;font-size:17px;line-height:1.4;
-  max-height:5.6em;overflow:hidden;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical}
-.jv-cap-user{font-size:14px;color:rgba(255,255,255,.75)}
-.jv-humanoid iframe{width:100%;height:100%;border:0;display:block}
-.jv-look-humanoid .jv-grid{display:none}
-.jv-look-humanoid .jv-core{display:none}
-
-.jv-look-humanoid .jv-core-wrap{align-self:end;margin-bottom:6px}
-
-.jv-look-humanoid{background:#030102;--panel:rgba(10,2,3,.28)}
-.jv-top{z-index:2}
-.jv-stage,.jv-bar{z-index:1}
-.jv-fold{display:flex;align-items:center;gap:10px;width:100%;min-height:28px;padding:0;border:0;background:none;color:var(--acc);cursor:pointer;font:inherit;text-align:left}
-.jv-fold h2{margin:0!important}
-.jv-fold h2{flex:none}
+.jv-captions{z-index:2;width:min(760px,86vw);display:flex;flex-direction:column;gap:6px;align-items:center;pointer-events:none;text-align:center}
+.jv-cap{margin:0;padding:8px 14px;border-radius:10px;background:rgba(255,252,245,.92);color:var(--text);border:1px solid var(--line);font-size:17px;line-height:1.4}
+.jv-cap-user{font-size:14px;color:var(--muted)}
+.jv-bar{z-index:1}
+.jv-fold{display:flex;align-items:center;gap:10px;width:100%;min-height:28px;padding:0;border:0;background:none;color:var(--text);cursor:pointer;font:inherit;text-align:left}
+.jv-fold h2{margin:0!important;flex:none}
 .jv-chev{margin-left:auto;flex:none;color:var(--muted);transition:transform .35s cubic-bezier(.2,.8,.2,1)}
 .jv-folded .jv-chev{transform:rotate(-90deg)}
 .jv-fold:hover .jv-chev{color:var(--acc)}
-.jv-sum{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px;animation:jv-fade .35s ease}
+.jv-sum{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px}
 .jv-sum-meters{display:flex;gap:10px;justify-content:flex-end}
 .jv-body{display:grid;grid-template-rows:minmax(0,1fr);flex:1;min-height:0;opacity:1;margin-top:12px;transition:grid-template-rows .4s cubic-bezier(.2,.8,.2,1),opacity .3s ease,margin-top .4s ease}
 .jv-body>*{min-height:0;overflow:hidden}
@@ -3056,139 +3017,127 @@ const CSS = `
 .jv-meters{display:grid;grid-template-columns:1fr 1fr;gap:10px 14px}
 .jv-meter:has(svg){grid-column:1/-1}
 .jv-meter{display:grid;grid-template-columns:1fr auto;gap:5px 10px;align-items:baseline}
-.jv-meter span{font:11px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jv-meter span{font:10px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .jv-meter b{font:600 12px/1 "Cascadia Mono",Consolas,monospace;color:var(--text);font-variant-numeric:tabular-nums}
-.jv-track{grid-column:1/-1;position:relative;height:6px;border-radius:3px;background:color-mix(in srgb,var(--acc) 12%,transparent);overflow:hidden}
-.jv-track::before{content:"";position:absolute;inset:0 auto 0 0;width:var(--v);border-radius:3px;background:linear-gradient(90deg,color-mix(in srgb,var(--acc) 55%,transparent),var(--acc));box-shadow:0 0 10px var(--acc);transition:width .8s cubic-bezier(.2,.8,.2,1)}
+.jv-track{grid-column:1/-1;position:relative;height:5px;border-radius:3px;background:color-mix(in srgb,var(--acc) 14%,transparent);overflow:hidden}
+.jv-track::before{content:"";position:absolute;inset:0 auto 0 0;width:var(--v);border-radius:3px;background:linear-gradient(90deg,color-mix(in srgb,var(--acc) 65%,transparent),var(--acc));transition:width .8s cubic-bezier(.2,.8,.2,1)}
 .jv-meter:has(svg) .jv-track{height:22px;background:color-mix(in srgb,var(--acc) 8%,transparent)}
 .jv-meter:has(svg) .jv-track::before{display:none}
-.jv-track svg{position:absolute;inset:0;width:100%;height:100%;fill:none;stroke:var(--acc);stroke-width:1.2;vector-effect:non-scaling-stroke;filter:drop-shadow(0 0 3px var(--acc))}
-.jv-hot b{color:#ffcf6b}
+.jv-track svg{position:absolute;inset:0;width:100%;height:100%;fill:none;stroke:var(--acc);stroke-width:1.4;vector-effect:non-scaling-stroke}
+.jv-hot b{color:var(--block)}
 .jv-health{display:grid;grid-template-columns:64px 1fr;gap:12px;align-items:center;margin:14px 0 0;padding-top:12px;border-top:1px solid var(--line)}
 .jv-health .jv-meters{grid-template-columns:1fr;gap:6px}
 .jv-health .jv-meter{grid-template-columns:92px 1fr 36px;align-items:center;gap:8px}
 .jv-health .jv-meter span{grid-column:1;grid-row:1;letter-spacing:.04em}
 .jv-health .jv-meter b{grid-column:3;grid-row:1;text-align:right;font-size:11px}
 .jv-health .jv-track{grid-column:2;grid-row:1;height:4px}
-
 .jv-ring{position:relative;width:64px;aspect-ratio:1;display:grid;place-items:center;align-content:center}
-.jv-ring svg{position:absolute;inset:0;transform:rotate(-90deg);fill:none;stroke-width:6}
-.jv-ring .bg{stroke:color-mix(in srgb,var(--acc) 14%,transparent)}
-.jv-ring .fg{stroke:var(--acc);stroke-linecap:round;filter:drop-shadow(0 0 5px var(--acc));transition:stroke-dasharray 1s cubic-bezier(.2,.8,.2,1)}
-.jv-ring.jv-hot .fg{stroke:#ffb13d;filter:drop-shadow(0 0 5px #ffb13d)}
-.jv-ring b{font:600 17px/1 "Cascadia Mono",Consolas,monospace;color:var(--text)}
+.jv-ring svg{position:absolute;inset:0;transform:rotate(-90deg);fill:none;stroke-width:5}
+.jv-ring .bg{stroke:color-mix(in srgb,var(--acc) 16%,transparent)}
+.jv-ring .fg{stroke:var(--acc);stroke-linecap:round;transition:stroke-dasharray 1s cubic-bezier(.2,.8,.2,1)}
+.jv-ring.jv-hot .fg{stroke:var(--block)}
+.jv-ring b{font:600 17px/1 var(--serif);color:var(--text)}
 .jv-ring small{font-size:11px;color:var(--muted)}
 .jv-ring span{font:8px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
-.jv-checks{list-style:none;margin:12px 0 0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:5px 10px;max-height:190px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
-.jv-checks li{display:flex;gap:6px;align-items:center;min-width:0;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;animation:jv-fade .35s ease}
-.jv-checks li span{flex:none;width:14px;height:14px;display:grid;place-items:center;border-radius:50%;font-size:9px;color:#06110a;background:#5fe08a;box-shadow:0 0 6px #5fe08a}
+.jv-checks{list-style:none;margin:12px 0 0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:5px 10px;max-height:190px;overflow-y:auto}
+.jv-checks li{display:flex;gap:6px;align-items:center;min-width:0;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.jv-checks li span{flex:none;width:14px;height:14px;display:grid;place-items:center;border-radius:50%;font-size:9px;color:#fffdf8;background:#2e6f4e}
 .jv-checks li.bad{color:var(--text)}
-.jv-checks li.bad span{background:#ff3b3b;color:#fff;box-shadow:0 0 6px #ff3b3b}
-.jv-test-passed{color:#5fe08a}
+.jv-checks li.bad span{background:var(--block);color:#fffdf8}
+.jv-test-passed{color:#2e6f4e}
+.jv-test-failed{color:var(--block)}
 .jv-now .jv-sum{display:flex;align-items:center;gap:7px;color:var(--text)}
 .jv-pulse{flex:none;width:7px;height:7px;border-radius:50%;background:var(--muted)}
-.jv-pulse-listening,.jv-pulse-thinking,.jv-pulse-speaking{background:var(--acc);box-shadow:0 0 8px var(--acc);animation:jv-blink 1.1s ease-in-out infinite}
-@keyframes jv-blink{50%{opacity:.35}}
+.jv-pulse-listening,.jv-pulse-thinking,.jv-pulse-speaking{background:var(--acc);animation:jv-blink 1.1s ease-in-out infinite}
+.jv-blocked .jv-pulse,.jv-blocked .jv-dot{background:var(--block)}
+.jv-blocked .jv-status{color:var(--block)}
 .jv-activity{margin:0 0 10px;padding:8px 10px;border-left:2px solid var(--acc);background:color-mix(in srgb,var(--acc) 8%,transparent);font-size:12px;line-height:1.5}
-.jv-feed{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;max-height:200px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
-.jv-feed li{flex:none;display:grid;grid-template-columns:1fr auto;gap:2px 8px;padding-left:10px;border-left:1px solid var(--line);animation:jv-fade .35s ease}
+.jv-feed{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;max-height:200px;overflow-y:auto}
+.jv-feed li{flex:none;display:grid;grid-template-columns:1fr auto;gap:2px 8px;padding-left:10px;border-left:1px solid var(--line)}
 .jv-feed li:first-child{border-left-color:var(--acc)}
-.jv-feed b{font:600 11px/1.4 "Cascadia Mono",Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--acc)}
+.jv-feed b{font:600 10px/1.4 "Cascadia Mono",Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--acc)}
 .jv-feed time{font:10px/1.4 "Cascadia Mono",Consolas,monospace;color:var(--muted)}
 .jv-feed span{grid-column:1/-1;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.jv-test-failed{color:#ff6b6b}
-
-.jv-hot .jv-track::before{background:linear-gradient(90deg,#ff9a3d,#ffcf6b);box-shadow:0 0 10px #ffb13d}
+.jv-hot .jv-track::before{background:var(--block)}
 .jv-mini{display:flex;flex-direction:column;gap:3px;width:42px}
 .jv-mini i{font:600 9px/1 "Cascadia Mono",Consolas,monospace;font-style:normal;letter-spacing:.12em;color:var(--muted)}
-.jv-mini b{position:relative;height:4px;border-radius:2px;background:color-mix(in srgb,var(--acc) 14%,transparent);overflow:hidden}
-.jv-mini b::before{content:"";position:absolute;inset:0 auto 0 0;width:var(--v);background:var(--acc);box-shadow:0 0 6px var(--acc);transition:width .8s ease}
-.jv-hot.jv-mini b::before{background:#ffb13d}
-@keyframes jv-fade{from{opacity:0;transform:translateY(-2px)}to{opacity:1;transform:none}}
-.jv-folded{padding:10px 14px}
-.jv-folded:hover{box-shadow:0 10px 40px rgba(0,0,0,.45),0 0 0 1px color-mix(in srgb,var(--acc) 40%,transparent)}
-.r1{animation:jv-rot 120s linear infinite}
-.r2{animation:jv-rot 40s linear infinite reverse}
-.r3{animation:jv-rot 70s linear infinite}
-.r4{animation:jv-rot 22s linear infinite reverse}
-.r5{animation:jv-rot 30s linear infinite}
-.jv-spin{opacity:0;transition:opacity .3s}
-.jv-thinking .jv-spin{opacity:1;animation:jv-rot 1.1s linear infinite}
-.jv-thinking .r2,.jv-thinking .r4{animation-duration:6s}
-.jv-idle .jv-rings{opacity:.12}
-.jv-rings{transition:opacity .4s;opacity:.22}
-.jv-status{display:flex;align-items:center;gap:10px;font:600 13px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.35em;text-transform:uppercase;color:var(--acc)}
-.jv-live{min-height:1.6em;max-width:min(560px,80vw);margin:0;text-align:center;font-size:17px;color:var(--text);opacity:.9}
-.jv-dot{width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 10px var(--acc)}
+.jv-mini b{position:relative;height:4px;border-radius:2px;background:color-mix(in srgb,var(--acc) 16%,transparent);overflow:hidden}
+.jv-mini b::before{content:"";position:absolute;inset:0 auto 0 0;width:var(--v);background:var(--acc)}
+.jv-hot.jv-mini b::before{background:var(--block)}
+.jv-folded{padding:11px 16px}
+.jv-folded:hover{border-color:color-mix(in srgb,var(--acc) 55%,transparent)}
+.jv-status{display:flex;align-items:center;gap:10px;font:600 13px/1 var(--serif);letter-spacing:.26em;text-transform:uppercase;color:var(--acc)}
+.jv-live{min-height:1.6em;max-width:min(560px,80vw);margin:0;text-align:center;font-family:var(--serif);font-style:italic;font-size:18px;color:var(--text)}
+.jv-dot{width:7px;height:7px;border-radius:50%;background:var(--acc)}
 .jv-listening .jv-dot,.jv-speaking .jv-dot{animation:jv-blink 1.2s ease-in-out infinite}
-.jv-bar{position:relative;display:flex;gap:10px;align-items:center;width:min(760px,calc(100% - 32px));margin:0 auto 22px;padding:8px;border:1px solid var(--line);border-radius:16px;background:var(--panel);backdrop-filter:blur(6px)}
-.jv-tools{position:absolute;bottom:calc(100% + 8px);left:0;right:0;max-height:min(420px,50vh);overflow-y:auto;padding:10px 14px;border:1px solid var(--line);border-radius:14px;background:#061118;z-index:9;text-align:left}
-.jv-tools h3{margin:10px 0 4px;font-size:11px;letter-spacing:.2em;text-transform:uppercase;color:var(--acc)}
+.jv-bar{position:relative;display:flex;gap:10px;align-items:center;width:min(760px,calc(100% - 32px));margin:0 auto 28px;padding:8px;border:1px solid var(--line);border-radius:999px;background:var(--panel);backdrop-filter:blur(8px);box-shadow:0 8px 26px rgba(62,46,22,.08)}
+.jv-tools{position:absolute;bottom:calc(100% + 10px);left:0;right:0;max-height:min(420px,50vh);overflow-y:auto;padding:12px 16px;border:1px solid var(--line);border-radius:14px;background:#fffdf8;box-shadow:0 16px 36px rgba(62,46,22,.14);z-index:9;text-align:left}
+.jv-tools h3{margin:10px 0 4px;font:600 13px var(--serif);letter-spacing:.06em;color:var(--acc)}
 .jv-tools section>div{display:flex;align-items:center;gap:10px}
 .jv-tools section>div>button{flex:1;min-width:0;display:flex;gap:10px;align-items:baseline;padding:6px 4px;border:0;background:transparent;color:var(--text);text-align:left;cursor:pointer}
-.jv-tools section>div>button:hover:not(:disabled),.jv-tools section>div>button:focus-visible{background:var(--panel)}
+.jv-tools section>div>button:hover:not(:disabled),.jv-tools section>div>button:focus-visible{background:#f4ecdc}
 .jv-tools b{flex:none;font-size:13px}
 .jv-tools span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;color:var(--muted)}
 .jv-tools .off{opacity:.45}
-.jv-tools input[type=checkbox]{flex:none;width:16px;height:16px}
+.jv-tools input[type=checkbox]{flex:none;width:16px;height:16px;accent-color:var(--acc)}
 .jv-bar input{flex:1;min-width:0;height:44px;padding:0 12px;border:0;background:transparent;color:var(--text);font:16px/1 inherit}
 .jv-bar input::placeholder{color:var(--muted)}
 .jv-bar input:focus-visible{outline:none}
 .jv-bar:focus-within{border-color:var(--acc)}
-.jv-mic{display:grid;place-items:center;width:48px;height:48px;border-radius:12px;border:1px solid var(--line);background:transparent;color:var(--muted);cursor:pointer;transition:all .2s}
-.jv-mic.on{background:var(--acc);color:#001018;border-color:var(--acc);box-shadow:0 0 18px color-mix(in srgb,var(--acc) 60%,transparent)}
-.jv-scrim{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;justify-content:flex-end;z-index:10;animation:jv-fade .2s ease-out}
-.jv-drawer{width:min(380px,100%);height:100%;overflow-y:auto;display:flex;flex-direction:column;gap:18px;padding:20px 22px;background:#061118;border-left:1px solid var(--line);animation:jv-slide .25s ease-out}
+.jv-mic{display:grid;place-items:center;width:44px;height:44px;border-radius:999px;border:1px solid var(--line);background:transparent;color:var(--muted);cursor:pointer;transition:all .2s}
+.jv-mic.on{background:var(--acc);color:#fffdf8;border-color:var(--acc)}
+.jv-scrim{position:fixed;inset:0;background:rgba(46,35,20,.28);backdrop-filter:blur(2px);display:flex;justify-content:flex-end;z-index:10;animation:jv-fade .2s ease-out}
+.jv-drawer{width:min(380px,100%);height:100%;overflow-y:auto;display:flex;flex-direction:column;gap:18px;padding:24px;background:#faf6ee;border-left:1px solid var(--line);box-shadow:-12px 0 36px rgba(62,46,22,.12);animation:jv-slide .25s ease-out}
 .jv-drawer-head{display:flex;justify-content:space-between;align-items:center}
 .jv-actions{width:min(520px,100%)}
 .jv-actions ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
-.jv-actions li{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;font-size:13px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
+.jv-actions li{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#fffdf8;font-size:13px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
 .jv-actions li div{display:flex;justify-content:space-between;gap:8px}
 .jv-actions b{color:var(--acc);font-weight:600}
 .jv-actions time{font-size:12px}
-.jv-actions code{font:12px/1.4 "Cascadia Mono",Consolas,monospace;color:var(--text,#cfe)}
-.jv-drawer h2{margin:0;font:600 13px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.3em;text-transform:uppercase;color:var(--acc)}
+.jv-actions code{font:12px/1.4 "Cascadia Mono",Consolas,monospace;color:var(--text)}
+.jv-drawer h2{margin:0;font:600 22px/1.1 var(--serif);letter-spacing:.04em;color:var(--text)}
 .jv-drawer label,.jv-drawer fieldset{display:flex;flex-direction:column;gap:8px;margin:0;padding:0;border:0;font-size:14px;color:var(--muted)}
-.jv-drawer legend{margin-bottom:8px}
+.jv-drawer legend{margin-bottom:8px;font:600 14px var(--serif);color:var(--text)}
 .jv-drawer output{float:right;color:var(--text)}
-.jv-drawer select,.jv-drawer label>input:not([type]){height:44px;padding:0 10px;border:1px solid var(--line);border-radius:10px;background:#0a1a22;color:var(--text);font-size:15px}
+.jv-drawer select,.jv-drawer label>input:not([type]){height:42px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:#fffdf8;color:var(--text);font-size:14px}
 .jv-drawer input[type=range]{accent-color:var(--acc);height:28px}
-.jv-check{flex-direction:row!important;align-items:center;gap:12px!important;min-height:44px;color:var(--text)!important}
-.jv-check input{width:20px;height:20px;accent-color:var(--acc)}
+.jv-check{flex-direction:row!important;align-items:center;gap:12px!important;min-height:42px;color:var(--text)!important}
+.jv-check input{width:19px;height:19px;accent-color:var(--acc)}
 .jv-swatches{display:flex;gap:12px}
-.jv-swatches button{width:44px;height:44px;border-radius:50%;border:2px solid transparent;background:var(--sw);cursor:pointer;box-shadow:0 0 12px color-mix(in srgb,var(--sw) 50%,transparent)}
-.jv-swatches button.on{border-color:#fff}
-.jv-reset{height:44px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--muted);cursor:pointer}
-.jv-reset:hover{color:var(--text);border-color:var(--acc)}
-.jv-tour-scrim{justify-content:center;align-items:center;z-index:20;background:rgba(0,0,0,.6)}
-.jv-tour{width:min(560px,calc(100% - 32px));max-height:calc(100% - 48px);overflow-y:auto;gap:12px;padding:24px 28px;font-size:15px;line-height:1.55;color:var(--text)}
-.jv-tour h2{margin:0;font:600 15px/1.2 "Cascadia Mono",Consolas,monospace;letter-spacing:.25em;text-transform:uppercase;color:var(--acc)}
+.jv-swatches button{width:36px;height:36px;border-radius:50%;border:2px solid #fffdf8;outline:1px solid var(--line);background:var(--sw);cursor:pointer}
+.jv-swatches button.on{outline:2px solid var(--text);outline-offset:2px}
+.jv-reset{height:42px;border:1px solid var(--line);border-radius:8px;background:#fffdf8;color:var(--text);cursor:pointer;transition:all .15s}
+.jv-reset:hover{border-color:var(--acc);color:var(--acc)}
+.jv-tour-scrim{justify-content:center;align-items:center;z-index:20;background:rgba(46,35,20,.36)}
+.jv-tour{width:min(560px,calc(100% - 32px));max-height:calc(100% - 48px);overflow-y:auto;gap:12px;padding:28px 30px;font-size:15px;line-height:1.58;color:var(--text);background:#fffdf8}
+.jv-tour h2{margin:0;font:600 24px/1.2 var(--serif);letter-spacing:.03em;color:var(--text)}
 .jv-tour p,.jv-tour ul{margin:0;color:var(--muted)}
 .jv-tour ul{padding-left:20px;display:flex;flex-direction:column;gap:6px}
 .jv-tour b{color:var(--text)}
-.jv-tour kbd{padding:1px 6px;border:1px solid var(--line);border-radius:4px;font:12px "Cascadia Mono",Consolas,monospace}
+.jv-tour kbd{padding:1px 6px;border:1px solid var(--line);border-radius:4px;background:#f4ecdc;font:12px "Cascadia Mono",Consolas,monospace;color:var(--text)}
 .jv-tour-dots{display:flex;gap:6px}
-.jv-tour-dots span{width:24px;height:4px;border-radius:2px;background:var(--line)}
-.jv-tour-dots .done{background:color-mix(in srgb,var(--acc) 50%,transparent)}
+.jv-tour-dots span{width:24px;height:3px;border-radius:2px;background:var(--line)}
+.jv-tour-dots .done{background:color-mix(in srgb,var(--acc) 55%,transparent)}
 .jv-tour-dots .on{background:var(--acc)}
 .jv-tour-count{color:var(--muted);font-size:12px;letter-spacing:.08em}
 .jv-tour-foot{display:flex;gap:10px;margin-top:8px}
 .jv-tour-foot span{flex:1}
 .jv-tour .jv-reset{padding:0 18px}
-.jv-go{border-color:var(--acc)!important;color:var(--text)!important;background:color-mix(in srgb,var(--acc) 18%,transparent)!important}
+.jv-go{border-color:var(--acc)!important;color:#fffdf8!important;background:var(--acc)!important}
 .jv-go:disabled{opacity:.4;cursor:default}
 .jv-skills{margin:0;display:flex;flex-direction:column;gap:8px}
 .jv-skills div{display:grid;grid-template-columns:130px 1fr;gap:12px}
-.jv-skills dt{color:var(--acc);font:600 12px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.06em;text-transform:uppercase}
+.jv-skills dt{color:var(--acc);font:600 13px/1.5 var(--serif)}
 .jv-skills dd{margin:0;color:var(--muted);font-size:14px;line-height:1.45}
 .jv-skills small{display:block;color:var(--text);font-size:13px}
 .jv-voice{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
 .jv-voice li{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px}
 .jv-voice li.next{border-color:color-mix(in srgb,var(--acc) 60%,transparent)}
-.jv-voice li.rec{border-color:var(--acc);box-shadow:0 0 16px color-mix(in srgb,var(--acc) 35%,transparent)}
-.jv-voice li.ok .jv-icon{color:#4ade80}
+.jv-voice li.rec{border-color:var(--acc);background:#fff8ea}
+.jv-voice li.ok .jv-icon{color:#2e6f4e}
 .jv-tip{position:relative;display:inline-flex}
-.jv-tip-bubble{position:absolute;z-index:60;left:50%;bottom:calc(100% + 10px);transform:translateX(-50%) translateY(4px);width:max-content;max-width:260px;padding:8px 12px;border:1px solid var(--acc);border-radius:9px;background:#0a0305;color:var(--text);font:13px/1.4 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;font-weight:400;letter-spacing:0;text-transform:none;text-align:left;white-space:normal;pointer-events:none;opacity:0;visibility:hidden;transition:opacity .15s ease,transform .15s ease,visibility .15s;box-shadow:0 8px 26px rgba(0,0,0,.55)}
+.jv-tip-bubble{position:absolute;z-index:60;left:50%;bottom:calc(100% + 10px);transform:translateX(-50%) translateY(4px);width:max-content;max-width:260px;padding:8px 12px;border:1px solid var(--acc);border-radius:8px;background:#fffdf8;color:var(--text);font:13px/1.4 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;pointer-events:none;opacity:0;visibility:hidden;transition:opacity .15s ease,transform .15s ease,visibility .15s;box-shadow:0 8px 24px rgba(62,46,22,.14)}
 .jv-tip:hover>.jv-tip-bubble,.jv-tip:has(:focus-visible)>.jv-tip-bubble{opacity:1;visibility:visible;transform:translateX(-50%) translateY(0)}
 .jv-tip-bottom>.jv-tip-bubble{top:calc(100% + 10px);bottom:auto;transform:translateX(-50%) translateY(-4px)}
 .jv-tip-bottom:hover>.jv-tip-bubble,.jv-tip-bottom:has(:focus-visible)>.jv-tip-bubble{transform:translateX(-50%) translateY(0)}
@@ -3205,24 +3154,20 @@ const CSS = `
 .jv-voice-actions{display:flex;gap:10px}
 .jv-voice-wait{margin:0;color:var(--muted);font-size:14px;line-height:1.45}
 .jv-voice-status{min-height:1.5em;color:var(--text)!important}
-/* The error panel is written against the app's theme tokens, which follow the OS
-   theme; on the always-dark HUD that is black text on black in light mode. Inside
-   .jv it reads the page's own colours instead. */
-.jv .jv-error{--color-text:var(--text);--color-text-secondary:var(--muted);--color-bg-tertiary:rgba(0,0,0,.45);--color-border:var(--line)}
+.jv .jv-error{--color-text:var(--text);--color-text-secondary:var(--muted);--color-bg-tertiary:#f4ecdc;--color-border:var(--line)}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
-@keyframes jv-rot{to{transform:rotate(360deg)}}
-@keyframes jv-blink{50%{opacity:.35}}
+@keyframes jv-blink{50%{opacity:.4}}
 @keyframes jv-fade{from{opacity:0}}
 @keyframes jv-slide{from{transform:translateX(30px);opacity:0}}
 @media (max-width:1023px){
   .jv-stage{flex-direction:column;padding:0 16px;gap:8px}
   .jv-right{display:none}
   .jv-log{position:static;order:2;width:100%;max-height:28vh}
-  .jv-core{width:min(70vw,46vh)}
+  .jv-core{width:min(70vw,44vh)}
   .jv-clock{display:none}
 }
 @media (prefers-reduced-motion:reduce){
-  .jv-rings g,.jv-dots,.jv-dot{animation:none!important}
+  .pencil-block-halo,.jv-dots,.jv-dot,.jv-pulse{animation:none!important}
   .jv-scrim,.jv-drawer{animation:none}
 }
 `;

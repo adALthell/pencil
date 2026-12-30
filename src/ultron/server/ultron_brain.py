@@ -1334,6 +1334,9 @@ def _chat_stream(  # -> Generator[str, None, dict]
     }
 
 
+_LAST_BLOCKED: dict[str, Any] = {"at": 0.0, "reason": ""}
+
+
 def _run_tool(
     conv: str,
     name: str,
@@ -1371,6 +1374,7 @@ def _run_tool(
     )
     if verdict.decision == "BLOCK":
         msg = f"BLOCKED: {verdict.primary_reason}"
+        _LAST_BLOCKED.update(at=time.time(), reason=verdict.primary_reason)
         agent_firewall.STORE.record(
             conv=conv,
             tool=name,
@@ -3783,6 +3787,7 @@ def ultron_events(
     return {
         "events": assistant_tools.pop_events() if take else [],
         "pending_approvals": _pending_approvals(),
+        "blocked_at": _LAST_BLOCKED["at"],
         "hud_listening": hud_listening(),
         "look": sentinel_mode.look(),
         "restart_at": _RESTART["at"],
