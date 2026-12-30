@@ -1,3 +1,4 @@
+// MODIFIED FOR PENCIL: updated expected voice label from Ultron to Pencil.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -14,5 +15,5 @@ it('opens with the browser voice saved where the browser has none', async () => 
   vi.stubGlobal('localStorage', { getItem: (k: string) => saved[k] ?? null, setItem: () => undefined, removeItem: () => undefined });
   const { UltronPage } = await import('./UltronPage');
   const page = renderToStaticMarkup(<MemoryRouter><UltronPage /></MemoryRouter>);
-  expect(page).toContain('<dd>Ultron</dd>');
+  expect(page).toContain('<dd>Pencil</dd>');
 });

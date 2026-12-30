@@ -1,4 +1,7 @@
-"""Start Ultron.cmd's launcher: its checks, and how it reads the app starting up."""
+"""Start Ultron.cmd's launcher: its checks, and how it reads the app starting up.
+
+MODIFIED FOR PENCIL: updated user-facing assertions from Ultron to Pencil.
+"""
 
 from __future__ import annotations
 
@@ -122,7 +125,7 @@ def line(level, msg):
 
 def test_follow_succeeds_once_the_server_and_mic_are_up(tmp_path, monkeypatch):
     log = tmp_path / "desktop.log"
-    log.write_text(line("INFO", "Starting Ultron server") + line("INFO", "Ears ready"))
+    log.write_text(line("INFO", "Starting Pencil server") + line("INFO", "Ears ready"))
     monkeypatch.setattr(launcher, "server_up", lambda port=8000: True)
     assert launcher.follow(Proc(), log, 0) is True
 
@@ -130,7 +133,7 @@ def test_follow_succeeds_once_the_server_and_mic_are_up(tmp_path, monkeypatch):
 def test_follow_fails_on_the_apps_error(tmp_path, monkeypatch):
     log = tmp_path / "desktop.log"
     log.write_text(
-        line("ERROR", "Ultron isn't running: The Ultron server didn't start")
+        line("ERROR", "Pencil isn't running: The Pencil server didn't start")
     )
     monkeypatch.setattr(launcher, "server_up", lambda port=8000: False)
     assert launcher.follow(Proc(), log, 0) is False
@@ -176,8 +179,8 @@ def test_install_check_finds_missing_packages_and_node(tmp_path, monkeypatch):
     monkeypatch.setattr(launcher, "ROOT", tmp_path)
     monkeypatch.setattr(launcher.shutil, "which", lambda name: None)
     found = texts(launcher.check_install())
-    assert (False, "The Ultron window's packages aren't installed") in found
-    assert (False, "Node.js isn't on PATH: the Ultron window can't open") in found
+    assert (False, "The Pencil window's packages aren't installed") in found
+    assert (False, "Node.js isn't on PATH: the Pencil window can't open") in found
 
 
 def test_install_check_is_quiet_when_all_is_there(tmp_path, monkeypatch):
@@ -442,8 +445,8 @@ def test_follow_shows_progress_ports_and_warnings(tmp_path, monkeypatch, printed
     log = tmp_path / "desktop.log"
     log.write_text(
         "not a log line\n"
-        + line("INFO", "Default ports are used; Ultron uses API 8001, HUD 5174")
-        + line("INFO", "Starting Ultron server")
+        + line("INFO", "Default ports are used; Pencil uses API 8001, HUD 5174")
+        + line("INFO", "Starting Pencil server")
         + line("WARNING", "OmniRoute didn't start")
         + line("ERROR", "Something else went wrong")
         + line("INFO", "Ears ready")
@@ -456,11 +459,11 @@ def test_follow_shows_progress_ports_and_warnings(tmp_path, monkeypatch, printed
     assert asked_ports == [8001]
     assert printed == [
         "  Ports taken by another app: using 8001 and 5174",
-        "  Starting the Ultron server...",
+        "  Starting the Pencil server...",
         "  [!] OmniRoute didn't start",
         "  [X] Something else went wrong",
         "  Microphone ready.",
-        "  The Ultron server is up.",
+        "  The Pencil server is up.",
     ]
 
 
@@ -477,7 +480,7 @@ def test_follow_gives_up_after_the_start_timeout(tmp_path, monkeypatch, clock, p
     log.write_text("")
     monkeypatch.setattr(launcher, "server_up", lambda port=8000: False)
     assert launcher.follow(Proc(), log, 0) is False
-    assert printed[-1] == "  [X] Ultron didn't come up within 4 minutes."
+    assert printed[-1] == "  [X] Pencil didn't come up within 4 minutes."
 
 
 def test_show_log_tail_prints_the_last_15_lines(tmp_path, printed):
@@ -556,7 +559,7 @@ def start(monkeypatch, tmp_path):
 def test_main_starts_ultron(start, printed):
     assert launcher.main([]) == 0
     assert start["app_starts"] == 1
-    assert printed[-2].startswith("[OK] Ultron is running")
+    assert printed[-2].startswith("[OK] Pencil is running")
 
 
 def test_main_with_no_start_only_checks(start):
@@ -617,14 +620,14 @@ def test_a_copy_that_wont_stop_is_reported(start, printed):
 def test_main_reports_an_app_that_cant_start(start, printed):
     start["start_error"] = OSError("no pythonw")
     assert launcher.main([]) == 1
-    assert printed[-1] == "[X] Couldn't start Ultron: no pythonw"
+    assert printed[-1] == "[X] Couldn't start Pencil: no pythonw"
 
 
 def test_main_reports_a_failed_start_with_the_log(start, tmp_path, printed):
     (tmp_path / "desktop.log").write_text("")
     start["follow_result"] = False
     assert launcher.main([]) == 1
-    assert "Ultron didn't start." in printed[-2]
+    assert "Pencil didn't start." in printed[-2]
 
 
 def test_start_ultron_cmd_runs_the_module(monkeypatch, tmp_path):
@@ -783,7 +786,7 @@ def test_both_shortcuts_are_written(profile, written):
     programs, desktop = profile
     made = launcher.install_shortcuts()
 
-    assert made == [programs / "Ultron.lnk", desktop / "Ultron.lnk"]
+    assert made == [programs / "Pencil.lnk", desktop / "Pencil.lnk"]
     assert all(link.exists() for link in made)
     assert [entry["lnk"] for entry in written["links"]] == made
 
@@ -818,11 +821,11 @@ def test_a_profile_called_anything_is_written_as_it_is(
 
     made = launcher.install_shortcuts()
 
-    assert made == [programs / "Ultron.lnk", desktop / "Ultron.lnk"]
+    assert made == [programs / "Pencil.lnk", desktop / "Pencil.lnk"]
     assert com["path"] == str(home / "Ultron" / launcher.TARGET_NAME)
     assert com["workdir"] == str(home / "Ultron")
     assert com["description"] == launcher.SHORTCUT_DESCRIPTION
-    assert com["saved"] == str(desktop / "Ultron.lnk")
+    assert com["saved"] == str(desktop / "Pencil.lnk")
     assert com["remember"] is True
 
 
@@ -841,7 +844,7 @@ def test_one_drives_desktop_is_the_one_written_to(tmp_path, monkeypatch, written
 
     made = launcher.install_shortcuts()
 
-    assert made == [programs / "Ultron.lnk", desktop / "Ultron.lnk"]
+    assert made == [programs / "Pencil.lnk", desktop / "Pencil.lnk"]
     assert not (home / "Desktop").exists()
 
 
@@ -934,7 +937,7 @@ def test_the_flag_makes_the_shortcuts_and_starts_nothing(profile, written, monke
     monkeypatch.setattr(launcher, "say", lines.append)
 
     assert launcher.main(["--shortcut"]) == 0
-    assert any("Ultron.lnk" in line for line in lines)
+    assert any("Pencil.lnk" in line for line in lines)
 
 
 def test_a_profile_with_neither_folder_says_why(profile, written, monkeypatch):

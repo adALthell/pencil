@@ -1,6 +1,10 @@
 """Ultron desktop app: a tray icon that keeps Ultron running in the background
 and always listening for "Ultron".
 
+MODIFIED FOR PENCIL: renamed user-facing assistant strings to "Pencil", changed
+wake phrase to "Wake up Pencil" with a 20-second follow-up window, and kept
+OpenUltron/OpenJarvis credits.
+
 Run:  .venv\\Scripts\\pythonw.exe -m ultron.ultron_desktop   (Windows)
       .venv/bin/python -m ultron.ultron_desktop            (Linux)
 (the tray menu can also make it start at login).
@@ -70,7 +74,7 @@ _DEFAULTS = {
     "mic": "",
     "voice": "",  # "" = Ultron voice
     "wake_threshold": 0.5,
-    "follow_up_s": 8,
+    "follow_up_s": 20,
     "pause_s": 1.1,
 }
 _HALLUCINATION = re.compile(
@@ -79,13 +83,14 @@ _HALLUCINATION = re.compile(
 _STOP = re.compile(
     r"^\W*(stop|wait|enough|quiet|shut up|cancel|ruko|bas|chup)\b\W*$", re.I
 )
-# ponytail: speech-to-text spellings of "Ultron"; add more here if it misses you.
-_ULTRON = r"(ultron|ultrons|iron ?tron|iron throne|ultran|ultrin|altron|alltron|all tron|ul tron|ultra on|ultraon|old ron|ultrón)"
-_WAKE_PREFIX = re.compile(r"^\W*(hey|hi|he|okay|ok)?\W*" + _ULTRON + r"\b\W*", re.I)
+# MODIFIED FOR PENCIL: wake phrase is "Wake up Pencil" (with common Whisper spellings).
+_PENCIL = r"(?:pencil|pensil|pencile|pen\s+sill)"
+_WAKE_PHRASE = r"wake\s+up[,.\s]+" + _PENCIL
+_WAKE_PREFIX = re.compile(r"^.*?\b" + _WAKE_PHRASE + r"\b\W*", re.I)
 _WAKE_ANY = re.compile(
-    r"\b" + _ULTRON + r"\b", re.I
-)  # detection: "Ultron" anywhere in the burst
-_STT_HINTS = "Ultron, bug bounty, recon, scope, findings, Telegram, Gmail, calendar, reminder, YouTube, Chrome."
+    r"\b" + _WAKE_PHRASE + r"\b", re.I
+)  # detection: "Wake up Pencil" in the burst
+_STT_HINTS = "Wake up Pencil, Pencil, reminder, Gmail, calendar, YouTube, Chrome."
 _VIRTUAL = re.compile(
     r"virtual|oculus|vad|stereo mix|sound mapper|hands-free|cable|voicemeeter", re.I
 )
@@ -97,8 +102,12 @@ _VIRTUAL = re.compile(
 def load_settings() -> dict:
     try:
         s = {**_DEFAULTS, **json.loads(SETTINGS.read_text(encoding="utf-8"))}
-        if s["voice"] == "en-GB-RyanNeural":  # the old Ultron voice -> Ultron's
+        if s["voice"] == "en-GB-RyanNeural":  # the old Ultron voice -> default
             s["voice"] = ""
+        # Migrate legacy 8s OpenUltron follow-up default to Pencil's 20s window once.
+        if not s.get("pencil_wake") and s.get("follow_up_s") == 8:
+            s["follow_up_s"] = 20
+            s["pencil_wake"] = 1
         return s
     except (OSError, ValueError):
         return dict(_DEFAULTS)
@@ -156,7 +165,7 @@ def _is_ultron(port: int) -> bool:
 def _is_hud(port: int) -> bool:
     try:
         return (
-            "<title>Ultron</title>"
+            "<title>Pencil</title>"
             in httpx.get(f"http://localhost:{port}/", timeout=2).text
         )
     except httpx.HTTPError:
@@ -290,7 +299,7 @@ def ensure_services() -> list[str]:
         omni = _omniroute_cmd()
         if omni is None:
             log.warning(
-                "OmniRoute isn't installed and no ULTRON_PROVIDER is set, so Ultron "
+                "OmniRoute isn't installed and no ULTRON_PROVIDER is set, so Pencil "
                 "answers from the local model only. Run '%s' to pick a cloud "
                 "provider, or install OmniRoute (npm install -g omniroute).",
                 first_run.SETUP_HINT,
@@ -316,47 +325,47 @@ def ensure_services() -> list[str]:
     HUD = f"http://localhost:{HUD_PORT}/ultron"
     if (port, HUD_PORT) != (8000, 5173):
         log.info(
-            "Default ports are used by another app; Ultron uses API %d, HUD %d",
+            "Default ports are used by another app; Pencil uses API %d, HUD %d",
             port,
             HUD_PORT,
         )
-    # The server runs straight from Ultron's own Python: `ultron gui` would start it
+    # The server runs straight from Pencil's own Python: `ultron gui` would start it
     # through `uv`, which isn't installed everywhere ("uv is required"), so the HUD
     # alone goes through `ultron gui --no-server`.
     server = None
     if not _port_open(port):
-        log.info("Starting Ultron server")
+        log.info("Starting Pencil server")
         server = _spawn(
-            "the Ultron server",
+            "the Pencil server",
             [*_ultron_cmd(), "serve", "--port", str(port)],
             out,
             ROOT,
         )
         if server is None:
-            problems.append("The Ultron server didn't start")
+            problems.append("The Pencil server didn't start")
             return problems
     if not _is_hud(HUD_PORT):
-        log.info("Starting Ultron HUD")
+        log.info("Starting Pencil HUD")
         hud_cmd = [*_ultron_cmd(), "gui", "--no-browser", "--no-server"]
         hud_cmd += ["--api-port", str(port)]
         hud_cmd += ["--frontend-port", str(HUD_PORT)]
-        if _spawn("the Ultron HUD", hud_cmd, out, ROOT) is None:
-            problems.append("The Ultron window (HUD) didn't start")
+        if _spawn("the Pencil HUD", hud_cmd, out, ROOT) is None:
+            problems.append("The Pencil window (HUD) didn't start")
     for _ in range(180):
         if server is not None and server.poll() is not None:
             log.error(
-                "The Ultron server stopped while starting (exit code %s); "
+                "The Pencil server stopped while starting (exit code %s); "
                 "its output is in desktop-services.log",
                 server.returncode,
             )
-            problems.append("The Ultron server stopped while starting")
+            problems.append("The Pencil server stopped while starting")
             return problems
         if (not want_omni or _port_open(20128)) and _port_open(port):
             return problems
         time.sleep(1)
     log.warning("Services did not come up in time")
     if not _port_open(port):
-        problems.append("The Ultron server didn't come up within 3 minutes")
+        problems.append("The Pencil server didn't come up within 3 minutes")
     else:
         problems.append("OmniRoute didn't come up within 3 minutes")
     return problems
@@ -763,7 +772,7 @@ class Ears:
             audio,
             language="en",
             beam_size=1,
-            hotwords="Ultron",
+            hotwords="Wake up Pencil",
             without_timestamps=True,
         )
         heard = " ".join(seg.text for seg in segs)
@@ -835,9 +844,9 @@ class Ears:
                 pre.clear()
             elif loud:
                 frames, quiet, peak = [chunk], 0, level
-                # Up to 1.6 s, or until 0.48 s of silence. Staying in needs a lower bar than
-                # getting in: a quiet laptop mic dips below the trigger level mid-word.
-                while len(frames) < 20 and quiet < 6:
+                # Up to 2.0 s after trigger (+0.4 s pre-roll), or until 0.48 s of silence,
+                # so the full "Wake up Pencil" phrase is not clipped mid-word.
+                while len(frames) < 25 and quiet < 6:
                     c = stream.read(CHUNK)[0][:, 0]
                     frames.append(c)
                     lv = float(np.sqrt(np.mean(c.astype(np.float32) ** 2)))
@@ -1379,15 +1388,15 @@ class UltronApp:
         "none": "no brain (see desktop.log)",
     }
     TIPS = {
-        "idle": 'Ultron: say "Ultron"',
-        "follow": "Ultron: listening for your follow-up",
-        "hearing": "Ultron: hearing you",
-        "thinking": "Ultron: thinking",
-        "speaking": "Ultron: speaking",
-        "paused": "Ultron: microphone off",
-        "error": "Ultron: microphone problem (see desktop.log)",
-        "starting": "Ultron: starting up",
-        "failed": "Ultron: couldn't start (see desktop.log)",
+        "idle": 'Pencil: say "Wake up Pencil"',
+        "follow": "Pencil: listening for your follow-up",
+        "hearing": "Pencil: hearing you",
+        "thinking": "Pencil: thinking",
+        "speaking": "Pencil: speaking",
+        "paused": "Pencil: microphone off",
+        "error": "Pencil: microphone problem (see desktop.log)",
+        "starting": "Pencil: starting up",
+        "failed": "Pencil: couldn't start (see desktop.log)",
     }
 
     def __init__(self):
@@ -1428,7 +1437,7 @@ class UltronApp:
         second half is what tells a user with a dead key that the PC is answering."""
         if self.icon is None:
             return
-        tip = self.TIPS.get(self.state or "starting", "Ultron")
+        tip = self.TIPS.get(self.state or "starting", "Pencil")
         word = self.MODES.get(self.mode)
         self.icon.title = f"{tip} · {word}" if word else tip
 
@@ -1472,7 +1481,7 @@ class UltronApp:
                     ):  # don't read out stale reminders
                         self.mouth.say(_persona(ev["text"]))
                         if self.icon is not None:
-                            self.icon.notify(ev["text"][:250], "Ultron")
+                            self.icon.notify(ev["text"][:250], "Pencil")
             except Exception:
                 pass
             # the float and Pilot's pill follow quickly
@@ -1529,14 +1538,14 @@ class UltronApp:
             for n in list_mics()
         ]
         return pystray.Menu(
-            Item("Open Ultron", lambda *_: open_hud(), default=True),
+            Item("Open Pencil", lambda *_: open_hud(), default=True),
             Item(
                 "Floating widget",
                 lambda *_: self.toggle_widget(),
                 checked=lambda _i: self.s.get("widget", True),
             ),
             Item(
-                'Listening ("Ultron")',
+                'Listening ("Wake up Pencil")',
                 self._toggle("listening"),
                 checked=lambda _i: self.s["listening"],
             ),
@@ -1557,7 +1566,7 @@ class UltronApp:
                 checked=lambda _i: autostart_on(),
             ),
             Item(
-                "Start Ollama with Ultron",
+                "Start Ollama with Pencil",
                 lambda *_: self._toggle_ollama(),
                 checked=lambda _i: bool(self.s.get("ollama_autostart", False)),
             ),
@@ -1568,12 +1577,12 @@ class UltronApp:
             ),
             pystray.Menu.SEPARATOR,
             Item(
-                "Support Ultron",
+                "Built on OpenUltron (credits)",
                 lambda *_: webbrowser.open(
                     "https://github.com/codeWithNitish01/OpenUltron#support-ultron"
                 ),
             ),
-            Item("Quit Ultron", self.quit),
+            Item("Quit Pencil", self.quit),
         )
 
     def _toggle_ollama(self) -> None:
@@ -1606,7 +1615,7 @@ class UltronApp:
     def notify(self, text: str) -> None:
         """A Windows notification from the tray icon (best effort)."""
         try:
-            self.icon.notify(text, "Ultron")
+            self.icon.notify(text, "Pencil")
         except Exception:
             log.debug("Notification failed", exc_info=True)
 
@@ -1615,15 +1624,15 @@ class UltronApp:
         try:
             problems = ensure_services()
         except Exception:
-            log.exception("Ultron couldn't start its services")
-            problems = ["Ultron couldn't start its services"]
+            log.exception("Pencil couldn't start its services")
+            problems = ["Pencil couldn't start its services"]
         if not _port_open(int(API.rsplit(":", 1)[1])):
             # No brain to talk to: listening would only fail. Stay in the tray so the
             # user sees the problem and can Quit; the details are in desktop.log.
-            log.error("Ultron isn't running: %s", "; ".join(problems) or "no server")
+            log.error("Pencil isn't running: %s", "; ".join(problems) or "no server")
             self.set_state("failed")
             self.notify(
-                (problems[0] if problems else "The Ultron server isn't running")
+                (problems[0] if problems else "The Pencil server isn't running")
                 + ". Details are in desktop.log."
             )
             return
@@ -1633,7 +1642,7 @@ class UltronApp:
         self.set_state("idle")
         threading.Thread(target=self._events, daemon=True, name="ultron-events").start()
         threading.Thread(target=self.ears.run, daemon=True, name="ultron-ears").start()
-        self.mouth.say("Ultron online.")
+        self.mouth.say("Pencil online.")
 
     def run(self) -> None:
         import pystray
@@ -1642,9 +1651,9 @@ class UltronApp:
         # and pystray grabs the whole X server for a moment: together they deadlock.
         widget = None if IS_WIN else Widget(self)
         self.icon = pystray.Icon(
-            "ultron",
+            "pencil",
             self._image(self.COLORS["starting"]),
-            "Ultron: starting up",
+            "Pencil: starting up",
             self.menu(),
         )
         threading.Thread(target=self._boot, daemon=True, name="ultron-boot").start()
@@ -1673,9 +1682,9 @@ def watchdog() -> None:
             return
         now = time.time()
         crashes = [t for t in crashes if now - t < 300] + [now]
-        log.error("Ultron desktop exited with code %#x; restarting", rc & 0xFFFFFFFF)
+        log.error("Pencil desktop exited with code %#x; restarting", rc & 0xFFFFFFFF)
         if len(crashes) > 5:  # crashing over and over: stop instead of looping forever
-            log.error("Ultron desktop keeps crashing; giving up")
+            log.error("Pencil desktop keeps crashing; giving up")
             return
         time.sleep(3)
 
@@ -1726,21 +1735,18 @@ def main() -> None:
     try:
         UltronApp().run()
     except Exception:
-        log.exception("Ultron desktop crashed")
+        log.exception("Pencil desktop crashed")
         raise
 
 
 if __name__ == "__main__":
     if "--check" in sys.argv:  # quick self-check, no mic or tray
         assert (
-            _WAKE_PREFIX.sub("", "Hey Ultron, what's the time?").strip()
+            _WAKE_PREFIX.sub("", "Wake up Pencil, what's the time?").strip()
             == "what's the time?"
         )
-        assert (
-            _WAKE_PREFIX.match(" He Ultron")
-            and _WAKE_PREFIX.match("Altron.")
-            and not _WAKE_PREFIX.match("Ultraviolet light")
-        )
+        assert _WAKE_ANY.search("Wake up Pencil") and _WAKE_ANY.search("Hey wake up, pensil.")
+        assert not _WAKE_ANY.search("Pencil") and not _WAKE_ANY.search("wake up cancel")
         assert _HALLUCINATION.match("Thank you.") and not _HALLUCINATION.match(
             "thank you for the help"
         )

@@ -5,6 +5,7 @@
  * The server side of this (voice_id, MIN_SECONDS, the 0.30 cut-off) is covered
  * by tests/test_voice_id.py; here we cover what the window does with the answer.
  */
+// MODIFIED FOR PENCIL: updated expected voice-check hint name from Ultron to Pencil.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote } from './voiceCheck';
 
@@ -111,7 +112,7 @@ describe('checkNoAudio', () => {
 describe('ignoredNote', () => {
   it('asks the owner for a longer answer only when the clip was too short', () => {
     expect(ignoredNote('yes', { owner: false, short: false })).toBe('Ignored “yes” (not your voice).');
-    expect(ignoredNote('yes', { owner: false, short: true })).toContain('yes, please, Ultron');
+    expect(ignoredNote('yes', { owner: false, short: true })).toContain('yes, please, Pencil');
     expect(ignoredNote('yes', { owner: false, short: true })).toContain('type it');
   });
 

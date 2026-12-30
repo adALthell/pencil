@@ -1,6 +1,9 @@
 """What `Start Ultron.cmd` runs: start the Ultron desktop app from a console window,
 and say plainly what is wrong when something is.
 
+MODIFIED FOR PENCIL: renamed user-facing launcher strings and shortcuts to Pencil
+while preserving OpenUltron/OpenJarvis credits and internal module names.
+
 1. First start (no cloud-keys.env yet), or --setup: the setup questions (skippable).
 2. Checks: which AI is set up, Ollama and the offline model, the window's packages.
    They only warn: Ultron can still start without each of them.
@@ -40,19 +43,19 @@ EARS_GRACE_S = 45  # after the server is up, how long to wait for the microphone
 # desktop.log lines worth showing while starting, as plain progress.
 _PROGRESS = {
     "Starting OmniRoute": "Starting OmniRoute (model router)...",
-    "Starting Ultron server": "Starting the Ultron server...",
-    "Starting Ultron HUD": "Starting the Ultron window...",
+    "Starting Pencil server": "Starting the Pencil server...",
+    "Starting Pencil HUD": "Starting the Pencil window...",
     "Ears ready": "Microphone ready.",
 }
 _LINE = re.compile(r"^\S+ \S+ (?P<level>[A-Z]+) (?P<name>[\w.]+): (?P<msg>.*)$")
-_PORTS = re.compile(r"Ultron uses API (\d+), HUD (\d+)")
-_FAILED = ("Ultron isn't running", "keeps crashing", "Ultron desktop crashed")
+_PORTS = re.compile(r"(?:Pencil|Ultron) uses API (\d+), HUD (\d+)")
+_FAILED = ("Pencil isn't running", "keeps crashing", "Pencil desktop crashed")
 
 
 # The shortcut Windows users look for, and the console script it starts. The console is
-# deliberate: on a first start it is what shows the setup questions and, if Ultron can't
+# deliberate: on a first start it is what shows the setup questions and, if Pencil can't
 # start, the reason — a shortcut that opens nothing and says nothing is worse than none.
-SHORTCUT_NAME = "Ultron"
+SHORTCUT_NAME = "Pencil"
 TARGET_NAME = "Start Ultron.cmd"
 
 # Windows' .lnk format is undocumented and pywin32 is not one of this app's extras, so
@@ -62,7 +65,7 @@ TARGET_NAME = "Start Ultron.cmd"
 # a profile called José or नितीश or Łukasz keeps its name: VBScript's cscript read the
 # script as ANSI and could not.
 SHORTCUT_DESCRIPTION = (
-    "Start Ultron: the tray icon, the floating orb and the Ultron window"
+    "Start Pencil: the tray icon, the floating orb and the Pencil window"
 )
 _CLSID_SHELL_LINK = "00021401-0000-0000-C000-000000000046"
 _IID_SHELL_LINK_W = "000214F9-0000-0000-C000-000000000046"
@@ -201,7 +204,7 @@ def check_install() -> list[Check]:
         found.append(
             Check(
                 False,
-                "The Ultron window's packages aren't installed",
+                "The Pencil window's packages aren't installed",
                 "cd frontend && npm install",
             )
         )
@@ -209,7 +212,7 @@ def check_install() -> list[Check]:
         found.append(
             Check(
                 False,
-                "Node.js isn't on PATH: the Ultron window can't open",
+                "Node.js isn't on PATH: the Pencil window can't open",
                 "install Node.js 22+ from https://nodejs.org, then open a new window",
             )
         )
@@ -297,7 +300,7 @@ def wait_for_start(procs: list) -> bool:
     except (psutil.Error, ValueError):
         return False
     if time.time() - started < START_TIMEOUT_S:
-        say("An Ultron copy is still starting: waiting for it...")
+        say("A Pencil copy is still starting: waiting for it...")
     while time.time() - started < START_TIMEOUT_S:
         if server_up():
             return True
@@ -374,19 +377,19 @@ def follow(proc: subprocess.Popen, log: Path, offset: int) -> bool:
             if level in ("ERROR", "CRITICAL") and msg.startswith(_FAILED):
                 return False
         if proc.poll() is not None:
-            say(f"  [X] Ultron stopped (exit code {proc.returncode}).")
+            say(f"  [X] Pencil stopped (exit code {proc.returncode}).")
             return False
         now = time.time()
         if not up_at and server_up(port):
             up_at = now
-            say("  The Ultron server is up.")
+            say("  The Pencil server is up.")
         if up_at and ears:
             return True
         if up_at and now - up_at > EARS_GRACE_S:
-            say("  [!] The microphone is still loading; Ultron is running anyway.")
+            say("  [!] The microphone is still loading; Pencil is running anyway.")
             return True
         if now - start > START_TIMEOUT_S:
-            say(f"  [X] Ultron didn't come up within {START_TIMEOUT_S // 60} minutes.")
+            say(f"  [X] Pencil didn't come up within {START_TIMEOUT_S // 60} minutes.")
             return False
         time.sleep(0.5)
 
@@ -666,7 +669,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
 
-    say("Ultron")
+    say("Pencil")
     say("------")
     if args.shortcut:
         return create_shortcuts()
@@ -687,13 +690,13 @@ def main(argv: list[str] | None = None) -> int:
     say("")
     running = desktop_processes()
     if running and (server_up() or wait_for_start(running)):
-        say("Ultron is already running: opening its window.")
+        say("Pencil is already running: opening its window.")
         start_app()  # a second copy only brings the window to the front
         return 0
     running = desktop_processes()  # one that was starting may have exited meanwhile
     if running:
-        say("[!] An Ultron copy is running but isn't working (no server).")
-        say("    It has to stop before Ultron can start again.")
+        say("[!] A Pencil copy is running but isn't working (no server).")
+        say("    It has to stop before Pencil can start again.")
         if not interactive or not first_run._yes(input, "Stop it now?", False):
             say(
                 "    Quit it from the tray icon (right-click > Quit), then start again."
@@ -709,20 +712,20 @@ def main(argv: list[str] | None = None) -> int:
 
     log = get_config_dir() / "desktop.log"
     offset = log.stat().st_size if log.exists() else 0
-    say("Starting Ultron (the first start can take a minute)...")
+    say("Starting Pencil (the first start can take a minute)...")
     try:
         proc = start_app()
     except OSError as e:
-        say(f"[X] Couldn't start Ultron: {e}")
+        say(f"[X] Couldn't start Pencil: {e}")
         return 1
     if not follow(proc, log, offset):
         show_log_tail(log, offset)
         say("")
-        say("Ultron didn't start. The lines above say why; desktop.log and")
+        say("Pencil didn't start. The lines above say why; desktop.log and")
         say(f"desktop-services.log in {get_config_dir()} have the details.")
         return 1
     say("")
-    say('[OK] Ultron is running. Say "Ultron", or click the orb.')
+    say('[OK] Pencil is running. Say "Wake up Pencil", or click the orb.')
     say("     The tray icon (near the clock) has Quit and other options.")
     return 0
 
@@ -741,7 +744,7 @@ def create_shortcuts() -> int:
         say(f"  [OK] {link}")
     say("")
     say(
-        f'Double-click {SHORTCUT_NAME} to start it, or say "Ultron" once it is running.'
+        f'Double-click {SHORTCUT_NAME} to start it, or say "Wake up Pencil" once it is running.'
     )
     return 0
 

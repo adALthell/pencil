@@ -1,3 +1,4 @@
+// MODIFIED FOR PENCIL: renamed PWA manifest identity from Ultron to Pencil.
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -60,9 +61,9 @@ export default defineConfig({
       registerType: 'autoUpdate',
       manifest: {
         id: '/ultron',
-        name: 'Ultron',
-        short_name: 'Ultron',
-        description: 'On-device AI assistant',
+        name: 'Pencil',
+        short_name: 'Pencil',
+        description: 'On-device AI assistant (built on OpenUltron and OpenJarvis)',
         theme_color: '#070b11',
         background_color: '#070b11',
         display: 'standalone',

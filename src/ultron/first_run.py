@@ -1,5 +1,8 @@
 """First-time setup for the Ultron desktop app, asked in the console.
 
+MODIFIED FOR PENCIL: renamed user-facing setup messages to Pencil while keeping
+OpenUltron/OpenJarvis env var names and credits intact.
+
 Asks which AI Ultron should think with, its key, which Ollama and local models to
 use (an Ollama already running here or on another PC works), and the optional
 extras, then writes ~/.openjarvis/cloud-keys.env. Every question can be left
@@ -128,11 +131,11 @@ def render(values: dict[str, str]) -> str:
     by hand later. Settings this setup doesn't know about are kept at the end."""
     v = dict(values)
     lines = [
-        "# Ultron's keys and settings. Read when Ultron starts: after editing, quit",
-        "# Ultron (right-click the orb or tray icon > Quit) and start it again.",
+        "# Pencil's keys and settings. Read when Pencil starts: after editing, quit",
+        "# Pencil (right-click the orb or tray icon > Quit) and start it again.",
         f"# Empty lines are ignored. To be asked again: {SETUP_HINT}",
         "",
-        "# Which AI Ultron thinks with: nvidia, openrouter, gemini, glm, openai,",
+        "# Which AI Pencil thinks with: nvidia, openrouter, gemini, glm, openai,",
         "# claude, deepseek or custom. Empty = OmniRoute if installed, else local.",
     ]
     lines += [f"{k}={v.pop(k, '')}" for k in PROVIDER_KEYS]
@@ -569,7 +572,7 @@ def _ollama(ask: Ask, say: Say, v: dict[str, str], local_only: bool) -> None:
     say("")
     say("-- Local AI (Ollama) --")
     if local_only:
-        say("Ultron thinks with a model in Ollama, on your own hardware.")
+        say("Pencil thinks with a model in Ollama, on your own hardware.")
     else:
         say("Used when the cloud can't be reached, and to read your screen privately.")
     url = ollama_url(v.get("OLLAMA_HOST") or None)
@@ -584,7 +587,7 @@ def _ollama(ask: Ask, say: Say, v: dict[str, str], local_only: bool) -> None:
         url, models = _ollama_address(ask, say, url)
     if not url:
         if local_only:
-            say("[!] With no Ollama and no cloud AI, Ultron can only run instant")
+            say("[!] With no Ollama and no cloud AI, Pencil can only run instant")
             say("    commands (time, volume, apps). Run setup again to add one.")
         return
     v["OLLAMA_HOST"] = url
@@ -627,9 +630,9 @@ def run(
     v = read_keys()
     say("")
     say("=" * 64)
-    say("  Ultron setup" + ("" if not first_time else ": first start"))
+    say("  Pencil setup" + ("" if not first_time else ": first start"))
     say("=" * 64)
-    say("Ultron needs an AI to think with (most choices below are free), and can")
+    say("Pencil needs an AI to think with (most choices below are free), and can")
     say("use a few optional extras. Every question can be left empty.")
     say(f"You can come back to this any time with: {SETUP_HINT}")
     try:

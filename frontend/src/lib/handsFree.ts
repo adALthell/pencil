@@ -1,3 +1,21 @@
+// MODIFIED FOR PENCIL: added "Wake up Pencil" wake-phrase helpers and 20s follow-up window.
+
+/** Follow-up window (ms) after Pencil finishes speaking before the wake phrase is needed again. */
+export const FOLLOW_UP_MS = 20_000;
+
+/** Matches "Wake up Pencil" (with common speech-to-text spellings of "Pencil"). */
+export const WAKE_PHRASE_RE = /\bwake\s+up[,.\s]+(?:pencil|pensil|pencile|pen\s+sill)\b/i;
+
+const WAKE_STRIP_RE = new RegExp(`^.*?${WAKE_PHRASE_RE.source}[,.!?\\s]*`, 'i');
+
+export function hasWakePhrase(text: string): boolean {
+  return WAKE_PHRASE_RE.test(text);
+}
+
+export function stripWakePhrase(text: string): string {
+  return text.replace(WAKE_STRIP_RE, '').trim();
+}
+
 export type AutoStartMicInput = {
   autoListen: boolean;
   tourOpen: boolean;
@@ -30,7 +48,7 @@ export function shouldAutoStartMic({
 export function transcriptStandbyHint(autoListen: boolean, wakeWord: boolean): string {
   if (autoListen) {
     return wakeWord
-      ? 'Hands-free is on — say “Ultron”, then speak. You can also press Space or type below.'
+      ? 'Hands-free is on — say “Wake up Pencil”, then speak. You can also press Space or type below.'
       : 'Hands-free is on — speak anytime without pressing Space. You can also type below.';
   }
   return 'Press Space, tap the core, or enable Hands-free to speak. You can also type below.';

@@ -1,4 +1,5 @@
 /**
+ * MODIFIED FOR PENCIL: updated user-facing example name to Pencil.
  * "Is the owner talking?" for one utterance of the Ultron window.
  *
  * The browser ears and the local Whisper ears both cut the sentence out of the ring
@@ -46,7 +47,7 @@ export const checkNoAudio = (): Promise<Verdict> => checkOwnerPcm(new Int16Array
 /** What the window shows for an utterance it didn't act on. */
 export function ignoredNote(said: string, v: Verdict): string {
   return v.short
-    ? `Didn't act on “${said}”: too short to tell it's you. Say a bit more, like “yes, please, Ultron” or “no, cancel that”, or type it.`
+    ? `Didn't act on “${said}”: too short to tell it's you. Say a bit more, like “yes, please, Pencil” or “no, cancel that”, or type it.`
     : `Ignored “${said}” (not your voice).`;
 }
 

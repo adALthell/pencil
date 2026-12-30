@@ -1,6 +1,7 @@
+// MODIFIED FOR PENCIL: updated wake-phrase hint test and added "Wake up Pencil" + 20s follow-up tests.
 import { describe, expect, it } from 'vitest';
 
-import { shouldAutoStartMic, transcriptStandbyHint } from './handsFree';
+import { FOLLOW_UP_MS, hasWakePhrase, shouldAutoStartMic, stripWakePhrase, transcriptStandbyHint } from './handsFree';
 
 describe('shouldAutoStartMic', () => {
   const ready = {
@@ -49,9 +50,48 @@ describe('transcriptStandbyHint', () => {
     expect(hint).toContain('without pressing Space');
   });
 
-  it('reminds the user to say Ultron when wake word is also enabled', () => {
+  it('reminds the user to say Wake up Pencil when wake word is also enabled', () => {
     const hint = transcriptStandbyHint(true, true);
     expect(hint).toContain('Hands-free is on');
-    expect(hint).toContain('Ultron');
+    expect(hint).toContain('Wake up Pencil');
+  });
+});
+
+describe('Pencil wake phrase', () => {
+  it('uses a 20-second follow-up window', () => {
+    expect(FOLLOW_UP_MS).toBe(20_000);
+  });
+
+  it('matches "Wake up Pencil" and common STT spellings', () => {
+    for (const phrase of [
+      'Wake up Pencil',
+      'wake up, pencil!',
+      'Hey wake up Pencil, what time is it?',
+      'Okay wake up pensil',
+      'wake up pen sill open chrome',
+      'wake up pencile.',
+    ]) {
+      expect(hasWakePhrase(phrase), phrase).toBe(true);
+    }
+  });
+
+  it('rejects bare "Pencil", unrelated speech, and lookalikes', () => {
+    for (const phrase of [
+      'Pencil',
+      'Hey Pencil, what time is it?',
+      'I need a pencil',
+      'pencil case',
+      'wake up',
+      'wake up cancel',
+      'wake up stencil',
+      'wake up the kids and grab a pencil',
+    ]) {
+      expect(hasWakePhrase(phrase), phrase).toBe(false);
+    }
+  });
+
+  it('strips the wake phrase cleanly to isolate the command', () => {
+    expect(stripWakePhrase('Wake up Pencil, what time is it?')).toBe('what time is it?');
+    expect(stripWakePhrase('Hey, wake up pencil!')).toBe('');
   });
 });

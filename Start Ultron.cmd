@@ -1,16 +1,17 @@
 @echo off
 setlocal
-rem Starts Ultron: the tray icon near the clock, the floating orb and the Ultron window.
+rem MODIFIED FOR PENCIL: renamed user-facing startup messages from Ultron to Pencil.
+rem Starts Pencil (built on OpenUltron & OpenJarvis): the tray icon near the clock, the floating orb and the Pencil window.
 rem   "Start Ultron.cmd"            start (the first time, it asks for your AI key; you can skip)
 rem   "Start Ultron.cmd" --setup    change your AI, keys and extras
 rem   "Start Ultron.cmd" --no-start setup and checks only
 rem   "Start Ultron.cmd" --shortcut add the Desktop and Start Menu shortcuts
-rem This window says what is wrong if Ultron can't start, and stays open so you can read it.
-title Ultron
+rem This window says what is wrong if Pencil can't start, and stays open so you can read it.
+title Pencil
 cd /d "%~dp0"
 
 if not exist ".venv\Scripts\python.exe" (
-  echo [X] Ultron isn't installed in this folder yet: the .venv folder is missing.
+  echo [X] Pencil isn't installed in this folder yet: the .venv folder is missing.
   echo.
   echo     Install it with uv ^(https://docs.astral.sh/uv/^), in this folder:
   echo       uv sync --extra desktop --extra voice --extra ultron-desktop --extra browser
