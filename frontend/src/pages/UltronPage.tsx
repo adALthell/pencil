@@ -1,4 +1,4 @@
-// MODIFIED FOR PENCIL: renamed user-facing labels to Pencil, switched wake phrase to "Wake up Pencil" with 20s follow-ups, and preserved OpenUltron/OpenJarvis credits.
+// MODIFIED FOR PENCIL: renamed user-facing labels to Pencil, switched wake phrase to "Wake up Pencil" with 20s follow-ups, added Agent Firewall Approve/Deny button panel, and preserved OpenUltron/OpenJarvis credits.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { useNavigate } from 'react-router';
@@ -637,6 +637,41 @@ export function UltronPage() {
   const bargeRef = useRef<() => void>(() => {}); // stop speaking + listen (set below)
   const [awakeUntil, setAwakeUntil] = useState(0);
   const [heardLive, setHeardLive] = useState('');
+  const [approvals, setApprovals] = useState<Array<{
+    id: string;
+    tool: string;
+    args: Record<string, unknown>;
+    primary_reason: string;
+    rule_ids: string[];
+    decision: string;
+  }>>([]);
+  const [approvalBusy, setApprovalBusy] = useState<string | null>(null);
+
+  const decideApproval = useCallback(async (id: string, allow: boolean) => {
+    setApprovalBusy(id);
+    try {
+      const r = await fetch(`${hub()}/v1/pencil/firewall/${allow ? 'approve' : 'deny'}`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ id }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok) {
+        const msg = allow
+          ? `Approved: ${String(d.result ?? 'Done.')}`
+          : 'Denied — action was not executed.';
+        setLog((l) => [...l, { role: 'system', text: msg }]);
+      } else {
+        setLog((l) => [...l, { role: 'system', text: `Approval refused: ${String(d.detail ?? r.status)}` }]);
+      }
+      setApprovals((cur) => cur.filter((a) => a.id !== id));
+    } catch (e) {
+      setLog((l) => [...l, { role: 'system', text: `Approval error: ${(e as Error).message}` }]);
+    } finally {
+      setApprovalBusy(null);
+      pollRef.current?.();
+    }
+  }, []);
 
   const update = (patch: Partial<Settings>) =>
     setSettings((s) => {
@@ -1368,6 +1403,7 @@ export function UltronPage() {
       markSpoke();
       setAwakeUntil(awakeRef.current);
       abortRef.current = null;
+      pollRef.current?.();
       resume();
     },
     [go, orbBeat, playBrowser, playKokoro, relink, resume, say],
@@ -1409,6 +1445,7 @@ export function UltronPage() {
         .then((d) => {
           if (!onPhone() && (d?.look === 'humanoid' || d?.look === 'orb')) setLookState(d.look);
           setPilot(d?.pilot_on ? d.pilot_status || 'ready' : '');
+          if (Array.isArray(d?.pending_approvals)) setApprovals(d.pending_approvals);
           // "learn my voice" said to the desktop app: open the voice setup here
           const at = d?.voice_setup_at ?? 0;
           if (voiceSetupSeen.current >= 0 && at > voiceSetupSeen.current) setTour(VOICE);
@@ -1427,7 +1464,7 @@ export function UltronPage() {
     };
     pollRef.current = tick;
     tick(); // at once, so the saved look (orb or humanoid) shows on open
-    const id = setInterval(tick, 4000);
+    const id = setInterval(tick, 2000);
     return () => clearInterval(id);
   }, [announce, say]);
 
@@ -2303,6 +2340,62 @@ export function UltronPage() {
         </button>
       </form>
       </>
+      )}
+
+      {approvals.length > 0 && (
+        <div
+          role="alertdialog"
+          aria-label="Firewall approval required"
+          style={{
+            position: 'fixed',
+            bottom: 84,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 60,
+            width: 'min(560px, calc(100vw - 32px))',
+            background: '#1a120b',
+            border: '1px solid #d4a64a',
+            borderRadius: 12,
+            padding: '14px 16px',
+            boxShadow: '0 12px 32px rgba(0,0,0,0.45)',
+            color: '#f7f2e8',
+          }}
+        >
+          {approvals.slice(0, 1).map((a) => (
+            <div key={a.id}>
+              <div style={{ fontSize: 12, letterSpacing: '0.08em', textTransform: 'uppercase', color: '#e6c26e', marginBottom: 4 }}>
+                Agent Firewall · ASK · {a.tool}
+              </div>
+              <div style={{ fontSize: 14, marginBottom: 6 }}>{a.primary_reason}</div>
+              {Object.keys(a.args ?? {}).length > 0 && (
+                <pre style={{ fontSize: 11, opacity: 0.85, maxHeight: 72, overflow: 'auto', margin: '0 0 10px', whiteSpace: 'pre-wrap' }}>
+                  {JSON.stringify(a.args)}
+                </pre>
+              )}
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <button
+                  type="button"
+                  disabled={approvalBusy === a.id}
+                  onClick={() => void decideApproval(a.id, true)}
+                  style={{ background: '#b88a2e', color: '#fff', border: 'none', borderRadius: 6, padding: '6px 14px', fontWeight: 600, cursor: 'pointer' }}
+                >
+                  Approve
+                </button>
+                <button
+                  type="button"
+                  disabled={approvalBusy === a.id}
+                  onClick={() => void decideApproval(a.id, false)}
+                  style={{ background: '#7f1d1d', color: '#fff', border: 'none', borderRadius: 6, padding: '6px 14px', fontWeight: 600, cursor: 'pointer' }}
+                >
+                  Deny
+                </button>
+                <span style={{ fontSize: 11, opacity: 0.7 }}>
+                  {a.rule_ids.join(', ')} (voice cannot approve)
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
       )}
 
       {actions && (

@@ -1,5 +1,8 @@
 """Pilot mode: talk, and Ultron drives the PC, one action per line as it is written.
 
+MODIFIED FOR PENCIL: stop immediately and report clearly when the Agent Firewall
+returns BLOCKED: or AWAITING_APPROVAL:.
+
 The model sees the active window's controls (numbered, from UI Automation) and
 answers in a tiny command language, one command per line. Each line runs the
 moment it is complete, so the first click happens while the model is still
@@ -607,6 +610,12 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
             result = _do(conv, "open", {"text": first[1]}, said, stop, run_tool, "")
             ok = not re.match(r"I couldn't|That isn't|Nothing to", result)
             done_lines.append(f'open "{first[1]}" -> {result[:160]}')
+            if result.startswith("BLOCKED:"):
+                yield finish(result, "blocked")
+                return
+            if result.startswith("AWAITING_APPROVAL:"):
+                yield finish(result, "waiting for approval")
+                return
             if result.startswith("Prepared but NOT done"):
                 yield finish(
                     ultron_brain._announce(ultron_brain._DRAFTS[conv]),
@@ -670,6 +679,14 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 stop.mark()
                 done_lines.append(f"{line.strip()} -> {result[:160]}")
                 acted = True
+                if result.startswith("BLOCKED:"):
+                    linger = 8.0
+                    yield finish(result, "blocked")
+                    return
+                if result.startswith("AWAITING_APPROVAL:"):
+                    linger = 8.0
+                    yield finish(result, "waiting for approval")
+                    return
                 if result.startswith("Prepared but NOT done"):
                     linger = 8.0
                     yield finish(

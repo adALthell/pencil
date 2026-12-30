@@ -1,7 +1,9 @@
 """Ultron brain: chat via OmniRoute with Gmail tools, shared by voice + Telegram.
 
 MODIFIED FOR PENCIL: updated user-facing assistant references in prompt guidance
-from Ultron to Pencil. Original OpenUltron/OpenJarvis design and credits preserved.
+from Ultron to Pencil, and enforced Agent Firewall (ALLOW/ASK/BLOCK with
+button-only approval queue) in front of every tool path. Original
+OpenUltron/OpenJarvis design and credits preserved.
 
 The model may *read* mail and *draft* mail. It can never send: a draft is
 held per conversation, and plain code sends it only when the user's very next
@@ -1330,25 +1332,139 @@ def _chat_stream(  # -> Generator[str, None, dict]
     }
 
 
-def _run_tool(conv: str, name: str, args: dict[str, Any], said: str = "") -> str:
-    """Run a tool; the result is redacted (secrets, OTPs, cards) before the cloud sees it, and logged."""
+def _run_tool(
+    conv: str,
+    name: str,
+    args: dict[str, Any],
+    said: str = "",
+    *,
+    input_ctx: Any = None,
+    bypass_ask: bool = False,
+) -> str:
+    """Gate every tool call through the Agent Firewall, redact results, and log.
+
+    - ALLOW: runs immediately without asking.
+    - BLOCK: never runs; returns "BLOCKED: ..." and logs the redacted verdict.
+    - ASK:   never runs immediately unless *bypass_ask* is True (only set by the
+             button-only approval handler); queues a single-use approval entry
+             and returns "AWAITING_APPROVAL: ...".
+    """
+    from ultron.server import agent_firewall
+
     if name in _tools_off():
         result = _switched_off(name)
-    else:
-        result = _run_tool_raw(conv, name, args, said)
+        result = redact(result)
+        try:
+            log_action(conv, name, args, result)
+        except Exception:
+            logger.warning("Action log write failed", exc_info=True)
+        return result
+
+    ctx = input_ctx or agent_firewall.InputContext(
+        source="user", label="User prompt", text=said
+    )
+    safe_args = args if isinstance(args, dict) else {}
+    verdict = agent_firewall.evaluate_tool_call(
+        agent_firewall.ToolCall(action=name, args=args), ctx
+    )
+    if verdict.decision == "BLOCK":
+        msg = f"BLOCKED: {verdict.primary_reason}"
+        agent_firewall.STORE.record(
+            conv=conv,
+            tool=name,
+            args=safe_args,
+            verdict=verdict,
+            resolution="auto-blocked",
+            result=msg,
+            source=ctx.source,
+        )
+        try:
+            log_action(conv, f"blocked:{name}", agent_firewall.redact_for_log(safe_args), msg)
+        except Exception:
+            logger.warning("Action log write failed", exc_info=True)
+        return msg
+
+    if verdict.decision == "ASK" and not bypass_ask:
+        # Handle draft_email / outbound email approval strictly via button click.
+        def _execute_approved() -> str:
+            res = _run_tool_raw(
+                conv, name, dict(safe_args), said, approved_by_button=True
+            )
+            res = redact(res)
+            try:
+                log_action(
+                    conv,
+                    f"approved:{name}",
+                    agent_firewall.redact_for_log(safe_args),
+                    res,
+                )
+            except Exception:
+                logger.warning("Action log write failed", exc_info=True)
+            return res
+
+        item = agent_firewall.STORE.enqueue(
+            conv=conv,
+            tool=name,
+            args=safe_args,
+            verdict=verdict,
+            said=said,
+            source=ctx.source,
+            runner=_execute_approved,
+        )
+        msg = (
+            f"AWAITING_APPROVAL: {item.id} — Waiting for your Approve button click "
+            f"before running {name}. {verdict.primary_reason}"
+        )
+        try:
+            log_action(conv, f"ask:{name}", agent_firewall.redact_for_log(safe_args), msg)
+        except Exception:
+            logger.warning("Action log write failed", exc_info=True)
+        return msg
+
+    result = _run_tool_raw(
+        conv, name, safe_args, said, approved_by_button=bypass_ask
+    )
+    if verdict.decision == "ALLOW":
+        agent_firewall.STORE.record(
+            conv=conv,
+            tool=name,
+            args=safe_args,
+            verdict=verdict,
+            resolution="auto-allowed",
+            result=result,
+            source=ctx.source,
+        )
     result = redact(result)
     try:
-        log_action(conv, name, args, result)
+        log_action(conv, name, agent_firewall.redact_for_log(safe_args), result)
     except Exception:
         logger.warning("Action log write failed", exc_info=True)
     return result
 
 
-def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") -> str:
+def _run_tool_raw(
+    conv: str,
+    name: str,
+    args: dict[str, Any],
+    said: str = "",
+    *,
+    approved_by_button: bool = False,
+) -> str:
     from ultron import owner_lock
 
     if not owner_lock.allowed(name):
         return "Owner lock is on: only you can change me. Turn it off in Settings to allow this."
+    if name == "forget_voice":
+        return _forget_voice()
+    if name == "restart":
+        return _restart()
+    if name == "send_email":
+        send_email(
+            str(args.get("to", "")),
+            str(args.get("subject", "")),
+            str(args.get("body", "")),
+        )
+        return f"Done. Your email to {_who(str(args.get('to', '')))} has been sent."
     if (
         name == "self_dev"
         and args.get("action") in ("start", "go", "apply", "note")
@@ -1381,7 +1497,10 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
                     json.dumps(result["data"], ensure_ascii=False, default=str),
                 )
             if isinstance(result, dict) and "confirm" in result:
-                # Risky PC action: hold it; plain code runs it only after a yes.
+                if approved_by_button:
+                    # Single explicit button approval already occurred in the firewall queue.
+                    return str(mod.execute(result["action"], result["args"]))
+                # Fallback if called directly without bypass_ask: queue button-only approval.
                 _DRAFTS[conv] = {
                     "ts": time.time(),
                     "kind": "pc",
@@ -1390,8 +1509,9 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
                     "say": result["confirm"],
                     "action": result["action"],
                     "args": result["args"],
+                    "button_only": True,
                 }
-                return "Prepared but NOT done yet; the user must confirm."
+                return "Prepared but NOT done yet; click Approve on screen to confirm."
             return result if isinstance(result, str) else json.dumps(result)
         if name == "app_usage":
             from ultron.server import app_tracker
@@ -1432,15 +1552,46 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
                     "No real email address was given (placeholder or missing). Do not guess: "
                     "ask the user who it should go to, or use 'me' if they mean themself."
                 )
-            _DRAFTS[conv] = {
+            draft = {
                 "ts": time.time(),
                 "to": to,
                 "subject": str(args.get("subject", "")).strip(),
                 "body": str(args.get("body", "")).strip(),
+                "button_only": True,
             }
+            if approved_by_button:
+                from ultron.server import agent_firewall
+
+                send_args = {
+                    "to": draft["to"],
+                    "subject": draft["subject"],
+                    "body": draft["body"],
+                }
+                send_verdict = agent_firewall.evaluate_tool_call(
+                    agent_firewall.ToolCall("send_email", send_args),
+                    agent_firewall.InputContext(source="user", label="User prompt", text=said),
+                )
+                if send_verdict.decision == "BLOCK":
+                    return f"BLOCKED: {send_verdict.primary_reason}"
+                item = agent_firewall.STORE.enqueue(
+                    conv=conv,
+                    tool="send_email",
+                    args=send_args,
+                    verdict=send_verdict,
+                    said=said,
+                    source="user",
+                    runner=lambda: _run_tool_raw(
+                        conv, "send_email", send_args, said, approved_by_button=True
+                    ),
+                )
+                return (
+                    f"AWAITING_APPROVAL: {item.id} — Draft prepared for {_who(to)}. "
+                    "Click Approve on screen to send it, or Deny to discard it."
+                )
+            _DRAFTS[conv] = draft
             return (
                 "Draft saved but NOT sent. Tell the user the recipient, the subject and the full body, "
-                "then ask them to say 'send' to send it or 'cancel' to discard it."
+                "then ask them to click Approve on screen to send it or Deny to discard it."
             )
         return f"Unknown tool {name}"
     except Exception as exc:
@@ -1540,6 +1691,9 @@ def _approved(conv: str, draft: dict[str, Any], last: str) -> str | None:
     approves = _YES.match(last) or (
         draft.get("kind") == "pc" and _restates(last, draft.get("say", ""))
     )
+    if approves and draft.get("button_only"):
+        _DRAFTS[conv] = draft
+        return "Please click the Approve or Deny button on screen to confirm that action."
     if approves and tool in _tools_off():
         return _switched_off(tool)
     if draft.get("kind") == "pc":
@@ -1743,7 +1897,7 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
     ),
     (
         re.compile(r"(please )?(forget|delete|reset) my voice( please)?[.!]?", re.I),
-        lambda m: _forget_voice(),
+        lambda m: ("forget_voice", {}),
     ),
     (
         re.compile(
@@ -1754,9 +1908,9 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
     ),
     (
         re.compile(
-            r"(please )?(restart|reboot|reload) (yourself|ultron)( please)?", re.I
+            r"(please )?(restart|reboot|reload) (yourself|pencil|ultron)( please)?", re.I
         ),
-        lambda m: _restart(),
+        lambda m: ("restart", {}),
     ),
     (
         # "what tests would you run on yourself?": describe them, don't start them
@@ -2289,6 +2443,12 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
             yield done
             return
 
+    from ultron.server import agent_firewall
+
+    if agent_firewall.STORE.has_pending(conv) and _YES.match(last):
+        yield "Please click the Approve or Deny button on screen to confirm that action."
+        return
+
     quick = _instant(conv, last)
     if quick is not None:
         yield quick
@@ -2398,6 +2558,23 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     # with none, the model took #1 (the site logo) on Amazon 5/5; "low" on the first
     # round only fixed that (4/5) without slowing the clicks that follow.
     page_task = bool(live) and "page open in the user's" in live
+    # Track untrusted tool output fetched during this turn so subsequent tool
+    # calls are tainted against indirect prompt injection.
+    turn_input_ctx = None
+    untrusted_source_map = {
+        "check_email": "email",
+        "web_search": "webpage",
+        "browser_read": "webpage",
+        "desktop_elements": "webpage",
+        "get_weather": "webpage",
+    }
+    if live:
+        from ultron.server import agent_firewall
+
+        turn_input_ctx = agent_firewall.InputContext(
+            source="webpage", label="prefetched data", text=live
+        )
+
     for _ in range(
         12
     ):  # bounded tool rounds (the model often does one click per round)
@@ -2532,7 +2709,26 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
                     "something different, or tell the user what is blocking."
                 )
             else:
-                result = _run_tool(conv, fn.get("name", ""), args, last)
+                result = _run_tool(
+                    conv, fn.get("name", ""), args, last, input_ctx=turn_input_ctx
+                )
+                if result.startswith(("BLOCKED:", "AWAITING_APPROVAL:")):
+                    yield {
+                        "type": "firewall",
+                        "status": "blocked" if result.startswith("BLOCKED:") else "ask",
+                        "tool": fn.get("name", ""),
+                        "message": result,
+                    }
+                    yield (" " if shown else "") + result
+                    return
+                if fn.get("name", "") in untrusted_source_map and result:
+                    from ultron.server import agent_firewall
+
+                    turn_input_ctx = agent_firewall.InputContext(
+                        source=untrusted_source_map[fn.get("name", "")],
+                        label=fn.get("name", ""),
+                        text=result,
+                    )
                 if _NO_CHANGE in result:
                     no_change.add(key)
                 if fn.get("name") == "desktop_click":
@@ -3572,6 +3768,7 @@ def ultron_events(
 
     return {
         "events": assistant_tools.pop_events() if take else [],
+        "pending_approvals": _pending_approvals(),
         "hud_listening": hud_listening(),
         "look": sentinel_mode.look(),
         "restart_at": _RESTART["at"],
@@ -3586,6 +3783,95 @@ def ultron_events(
         "pilot_took": pilot_mode.STATE["took"],
         "owner_lock": owner_lock.locked(),
     }
+
+
+def _pending_approvals() -> list[dict[str, Any]]:
+    from ultron.server import agent_firewall
+
+    return agent_firewall.STORE.list_pending()
+
+
+class _ApprovalIdRequest(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+
+
+class _FirewallEvalRequest(BaseModel):
+    action: str = Field(min_length=1, max_length=128)
+    args: dict[str, Any] = Field(default_factory=dict)
+    source: str = "user"
+    text: str = ""
+    hidden_text: str = ""
+
+
+@ultron_router.get("/v1/pencil/firewall/pending")
+def pencil_firewall_pending(request: Request) -> dict[str, Any]:
+    """List pending ASK tool calls waiting for an explicit Approve/Deny click."""
+    _check(request)
+    from ultron.server import agent_firewall
+
+    return {"pending": agent_firewall.STORE.list_pending()}
+
+
+@ultron_router.post("/v1/pencil/firewall/approve")
+def pencil_firewall_approve(
+    req: _ApprovalIdRequest, request: Request
+) -> dict[str, Any]:
+    """Single-use button approval handler: re-evaluates policy, then executes once."""
+    _check(request, json_body=True)
+    from ultron.server import agent_firewall
+
+    try:
+        result, item = agent_firewall.STORE.approve_by_button(req.id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=f"BLOCKED: {exc}") from exc
+    return {"ok": True, "result": redact(result), "approval": item}
+
+
+@ultron_router.post("/v1/pencil/firewall/deny")
+def pencil_firewall_deny(req: _ApprovalIdRequest, request: Request) -> dict[str, Any]:
+    """Deny a pending ASK tool call; it will never execute."""
+    _check(request, json_body=True)
+    from ultron.server import agent_firewall
+
+    try:
+        item = agent_firewall.STORE.deny_by_button(req.id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"ok": True, "approval": item}
+
+
+@ultron_router.get("/v1/pencil/firewall/log")
+def pencil_firewall_log(request: Request, limit: int = 50) -> dict[str, Any]:
+    """Return recent redacted firewall ALLOW/ASK/BLOCK decisions."""
+    _check(request)
+    from ultron.server import agent_firewall
+
+    return {"entries": agent_firewall.STORE.recent_log(limit)}
+
+
+@ultron_router.post("/v1/pencil/firewall/evaluate")
+def pencil_firewall_evaluate(
+    req: _FirewallEvalRequest, request: Request
+) -> dict[str, Any]:
+    """Dry-run policy evaluation (never executes any tool)."""
+    _check(request, json_body=True)
+    from ultron.server import agent_firewall
+
+    src = req.source if req.source in ("user", "webpage", "email", "document") else "user"
+    verdict = agent_firewall.evaluate_tool_call(
+        agent_firewall.ToolCall(action=req.action, args=req.args),
+        agent_firewall.InputContext(
+            source=src,  # type: ignore[arg-type]
+            label=src,
+            text=req.text,
+            hidden_text=req.hidden_text,
+        ),
+    )
+    return verdict.to_dict()
 
 
 if __name__ == "__main__":  # quick self-check of the confirmation rules
