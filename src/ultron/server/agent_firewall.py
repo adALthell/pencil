@@ -846,6 +846,7 @@ _ALLOW_TOOLS = frozenset(
         "calendar_events",
         "morning_brief",
         "media_control",
+        "play_song",
         "set_brightness",
         "sentinel_mode",
         "browser_read",
@@ -1157,7 +1158,7 @@ def evaluate_tool_call(
     # Global secret-exfiltration checks.
     if secret_matches and (
         action in _OUTBOUND_ACTIONS
-        or action in ("run_command", "desktop_type", "browser_type")
+        or action in ("run_command", "desktop_type", "browser_type", "play_song")
     ):
         hits.append(
             RuleHit(

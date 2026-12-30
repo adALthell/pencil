@@ -23,6 +23,7 @@ from __future__ import annotations
 import base64
 import ctypes
 import io
+import json
 import logging
 import os
 import re
@@ -149,6 +150,16 @@ TOOLS = [
         "needs its Unmute clicked first.",
         {"action": _S, "level": _I},
         ["action"],
+    ),
+    _fn(
+        "play_song",
+        "Search YouTube or YouTube Music for a song in plain code, open the watch page "
+        "to start playback without Pilot clicking, and verify browser audio playback.",
+        {
+            "query": _S,
+            "service": {"type": "string", "enum": ["youtube", "youtube_music"]},
+        },
+        ["query"],
     ),
     _fn("set_brightness", "Set screen brightness 0-100.", {"level": _I}, ["level"]),
     _fn(
@@ -638,6 +649,342 @@ def _format_volume(actual: int, muted: bool) -> str:
     return f"Volume is now {actual}% (currently muted)." if muted else f"Volume is now {actual}%."
 
 
+_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_SONG_STOPWORDS = frozenset(
+    {"the", "song", "track", "music", "video", "official", "audio", "lyrics", "play", "on", "in", "by", "youtube"}
+)
+_BROWSER_EXES = frozenset(
+    {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe"}
+)
+PLAYBACK_VERIFY_S = 8.0
+AUDIO_PEAK_THRESHOLD = 0.002
+
+
+def _search_youtube_video(query: str) -> tuple[str, str] | None:
+    """Resolve *query* to (video_id, title) from YouTube search HTML."""
+    q = " ".join((query or "").split())
+    if not q:
+        return None
+    search_q = q if re.search(r"\b(song|track|music|official|audio|lyrics|by)\b", q, re.I) else f"{q} song"
+    encoded = quote(search_q, safe="")
+    r = httpx.get(
+        f"https://www.youtube.com/results?search_query={encoded}",
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+        timeout=6.0,
+        follow_redirects=True,
+    )
+    r.raise_for_status()
+    html = r.text
+    candidates: list[tuple[str, str]] = []
+    m_data = re.search(r"var ytInitialData = (\{.*?\});</script>", html, re.S)
+    if m_data:
+        try:
+            data = json.loads(m_data.group(1))
+            sections = (
+                data.get("contents", {})
+                .get("twoColumnSearchResultsRenderer", {})
+                .get("primaryContents", {})
+                .get("sectionListRenderer", {})
+                .get("contents", [])
+            )
+            for sec in sections:
+                for item in sec.get("itemSectionRenderer", {}).get("contents", []):
+                    vr = item.get("videoRenderer")
+                    if not isinstance(vr, dict):
+                        continue
+                    vid = str(vr.get("videoId") or "")
+                    if not _VIDEO_ID_RE.match(vid):
+                        continue
+                    title = "".join(
+                        str(run.get("text", ""))
+                        for run in (vr.get("title", {}) or {}).get("runs", [])
+                    ).strip()
+                    candidates.append((vid, title or q))
+                    if len(candidates) >= 8:
+                        break
+                if len(candidates) >= 8:
+                    break
+        except ValueError:
+            pass
+    if not candidates:
+        m_re = re.search(
+            r'"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})".*?"title":\{"runs":\[\{"text":"([^"]+)"',
+            html,
+        )
+        if m_re and _VIDEO_ID_RE.match(m_re.group(1)):
+            candidates.append((m_re.group(1), m_re.group(2)))
+    if not candidates:
+        return None
+    q_tokens = _song_tokens(q)
+    if q_tokens:
+        for vid, title in candidates:
+            t_tokens = _song_tokens(title)
+            if q_tokens & t_tokens:
+                return vid, title
+    return candidates[0]
+
+
+def _song_tokens(text: str) -> set[str]:
+    return {
+        w
+        for w in re.findall(r"[a-z0-9]{2,}", (text or "").casefold())
+        if w not in _SONG_STOPWORDS
+    }
+
+
+def _open_url_in_browser(url: str) -> bool:
+    if not url.startswith(("https://www.youtube.com/", "https://music.youtube.com/")):
+        return False
+    return bool(webbrowser.open(url, new=2))
+
+
+def _browser_window_titles() -> list[str]:
+    """Return visible top-level window titles owned by browser processes (Windows)."""
+    if os.name != "nt":
+        return []
+    try:
+        import psutil
+        from ctypes import WINFUNCTYPE, byref, c_bool, c_int, c_ulong, c_void_p, create_unicode_buffer
+
+        user32 = ctypes.windll.user32
+        titles: list[str] = []
+
+        @WINFUNCTYPE(c_bool, c_void_p, c_void_p)
+        def _cb(hwnd: Any, _lparam: Any) -> bool:
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length <= 0:
+                return True
+            pid = c_ulong(0)
+            user32.GetWindowThreadProcessId(hwnd, byref(pid))
+            if not pid.value:
+                return True
+            try:
+                pname = psutil.Process(int(pid.value)).name().casefold()
+            except Exception:
+                return True
+            if pname not in _BROWSER_EXES:
+                return True
+            buf = create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            if buf.value.strip():
+                titles.append(buf.value.strip())
+            return True
+
+        user32.EnumWindows(_cb, 0)
+        return titles
+    except Exception:
+        return []
+
+
+def _browser_audio_playing() -> bool:
+    """Return True if a browser CoreAudio session is active and outputting audio."""
+    if os.name != "nt":
+        return False
+    try:
+        import comtypes
+        import psutil
+        from comtypes import COMMETHOD, GUID, HRESULT, IUnknown
+        from ctypes import POINTER, byref, c_bool, c_float, c_int, c_uint, c_ulong, c_void_p, c_wchar_p
+
+        clsctx_all = 23
+        clsid_enum = GUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}")
+        iid_mgr2 = GUID("{77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F}")
+        iid_meter = GUID("{C02216F6-8C67-4B5B-9D00-D008E73E0064}")
+
+        class IAudioMeterInformation(IUnknown):  # noqa: N801
+            _iid_ = iid_meter
+            _methods_ = [
+                COMMETHOD([], HRESULT, "GetPeakValue", (["out"], POINTER(c_float), "pfPeak")),
+            ]
+
+        class IAudioSessionControl(IUnknown):  # noqa: N801
+            _iid_ = GUID("{F4B1A599-7266-4319-A8CA-E70ACB11E8CD}")
+            _methods_ = [
+                COMMETHOD([], HRESULT, "GetState", (["out"], POINTER(c_int), "pRetVal")),
+                COMMETHOD([], HRESULT, "GetDisplayName", (["out"], POINTER(c_wchar_p), "pRetVal")),
+                COMMETHOD([], HRESULT, "SetDisplayName", (["in"], c_wchar_p, "Value"), (["in"], POINTER(GUID), "EventContext")),
+                COMMETHOD([], HRESULT, "GetIconPath", (["out"], POINTER(c_wchar_p), "pRetVal")),
+                COMMETHOD([], HRESULT, "SetIconPath", (["in"], c_wchar_p, "Value"), (["in"], POINTER(GUID), "EventContext")),
+                COMMETHOD([], HRESULT, "GetGroupingParam", (["out"], POINTER(GUID), "pRetVal")),
+                COMMETHOD([], HRESULT, "SetGroupingParam", (["in"], POINTER(GUID), "Override"), (["in"], POINTER(GUID), "EventContext")),
+                COMMETHOD([], HRESULT, "RegisterAudioSessionNotification", (["in"], c_void_p, "NewNotifications")),
+                COMMETHOD([], HRESULT, "UnregisterAudioSessionNotification", (["in"], c_void_p, "NewNotifications")),
+            ]
+
+        class IAudioSessionControl2(IAudioSessionControl):  # noqa: N801
+            _iid_ = GUID("{BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D}")
+            _methods_ = [
+                COMMETHOD([], HRESULT, "GetSessionIdentifier", (["out"], POINTER(c_wchar_p), "pRetVal")),
+                COMMETHOD([], HRESULT, "GetSessionInstanceIdentifier", (["out"], POINTER(c_wchar_p), "pRetVal")),
+                COMMETHOD([], HRESULT, "GetProcessId", (["out"], POINTER(c_ulong), "pRetVal")),
+                COMMETHOD([], HRESULT, "IsSystemSoundsSession"),
+                COMMETHOD([], HRESULT, "SetDuckingPreference", (["in"], c_bool, "optOut")),
+            ]
+
+        class IAudioSessionEnumerator(IUnknown):  # noqa: N801
+            _iid_ = GUID("{E2F5BB11-0570-40CA-ACDD-3AA01277DEE8}")
+            _methods_ = [
+                COMMETHOD([], HRESULT, "GetCount", (["out"], POINTER(c_int), "SessionCount")),
+                COMMETHOD([], HRESULT, "GetSession", (["in"], c_int, "SessionCount"), (["out"], POINTER(POINTER(IAudioSessionControl)), "Session")),
+            ]
+
+        class IAudioSessionManager2(IUnknown):  # noqa: N801
+            _iid_ = iid_mgr2
+            _methods_ = [
+                COMMETHOD([], HRESULT, "GetAudioSessionControl", (["in"], POINTER(GUID), "AudioSessionGuid"), (["in"], c_uint, "StreamFlags"), (["out"], POINTER(POINTER(IAudioSessionControl)), "SessionControl")),
+                COMMETHOD([], HRESULT, "GetSimpleAudioVolume", (["in"], POINTER(GUID), "AudioSessionGuid"), (["in"], c_uint, "StreamFlags"), (["out"], POINTER(c_void_p), "AudioVolume")),
+                COMMETHOD([], HRESULT, "GetSessionEnumerator", (["out"], POINTER(POINTER(IAudioSessionEnumerator)), "SessionEnum")),
+            ]
+
+        class IMMDevice(IUnknown):  # noqa: N801
+            _iid_ = GUID("{D666063F-1587-4E43-81F1-B948E807363F}")
+            _methods_ = [
+                COMMETHOD([], HRESULT, "Activate", (["in"], POINTER(GUID), "iid"), (["in"], c_uint, "dwClsCtx"), (["in"], c_void_p, "pActivationParams"), (["out"], POINTER(POINTER(IUnknown)), "ppInterface")),
+            ]
+
+        class IMMDeviceEnumerator(IUnknown):  # noqa: N801
+            _iid_ = GUID("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+            _methods_ = [
+                COMMETHOD([], HRESULT, "EnumAudioEndpoints", (["in"], c_int, "dataFlow"), (["in"], c_uint, "dwStateMask"), (["out"], POINTER(c_void_p), "ppDevices")),
+                COMMETHOD([], HRESULT, "GetDefaultAudioEndpoint", (["in"], c_int, "dataFlow"), (["in"], c_int, "role"), (["out"], POINTER(POINTER(IMMDevice)), "ppEndpoint")),
+            ]
+
+        try:
+            comtypes.CoInitialize()
+        except OSError:
+            pass
+        enumerator = comtypes.CoCreateInstance(clsid_enum, IMMDeviceEnumerator, clsctx_all)
+        device = enumerator.GetDefaultAudioEndpoint(0, 1)
+        mgr = device.Activate(byref(iid_mgr2), clsctx_all, None).QueryInterface(IAudioSessionManager2)
+        sess_enum = mgr.GetSessionEnumerator()
+        count = int(sess_enum.GetCount())
+        for i in range(count):
+            ctrl = sess_enum.GetSession(i)
+            if int(ctrl.GetState()) != 1:
+                continue
+            ctrl2 = ctrl.QueryInterface(IAudioSessionControl2)
+            pid = int(ctrl2.GetProcessId())
+            if pid <= 0:
+                continue
+            try:
+                pname = psutil.Process(pid).name().casefold()
+            except Exception:
+                continue
+            if pname not in _BROWSER_EXES:
+                continue
+            peak = float(ctrl.QueryInterface(IAudioMeterInformation).GetPeakValue())
+            if peak > AUDIO_PEAK_THRESHOLD:
+                return True
+        return False
+    except Exception:
+        return False
+
+
+def _title_matches_song(titles: list[str], video_title: str, query: str) -> bool:
+    q_toks = _song_tokens(query)
+    v_toks = _song_tokens(video_title)
+    for raw in titles:
+        low = raw.casefold()
+        if "youtube" not in low:
+            continue
+        t_toks = _song_tokens(raw)
+        if q_toks and (len(q_toks & t_toks) >= min(2, len(q_toks))):
+            return True
+        if v_toks and (len(v_toks & t_toks) >= min(2, len(v_toks))):
+            return True
+    return False
+
+
+def _verify_playback(
+    video_title: str,
+    query: str,
+    *,
+    timeout_s: float = PLAYBACK_VERIFY_S,
+    poll_s: float = 0.5,
+) -> tuple[bool, bool]:
+    """Poll until both YouTube window title and active browser audio confirm playback."""
+    deadline = time.monotonic() + timeout_s
+    title_ok = audio_ok = False
+    while True:
+        titles = _browser_window_titles()
+        title_ok = title_ok or _title_matches_song(titles, video_title, query)
+        audio_ok = audio_ok or _browser_audio_playing()
+        if title_ok and audio_ok:
+            return True, True
+        if time.monotonic() >= deadline:
+            return title_ok, audio_ok
+        time.sleep(poll_s)
+
+
+def play_song(query: str, service: str = "youtube") -> str:
+    """Search, open, and verify playback of *query* on YouTube or YouTube Music."""
+    clean_q = " ".join((query or "").split()).strip(" .!?\"'")
+    if not clean_q:
+        return "Please tell me which song to play."
+    is_music = service == "youtube_music"
+    site_label = "YouTube Music" if is_music else "YouTube"
+    try:
+        hit = _search_youtube_video(clean_q)
+    except Exception as exc:
+        return f'I could not reach {site_label} to search for "{clean_q}": {exc}'
+
+    if hit is None:
+        encoded = quote(clean_q, safe="")
+        search_url = (
+            f"https://music.youtube.com/search?q={encoded}"
+            if is_music
+            else f"https://www.youtube.com/results?search_query={encoded}"
+        )
+        opened = False
+        try:
+            opened = _open_url_in_browser(search_url)
+        except Exception:
+            opened = False
+        if opened:
+            return f'I opened {site_label} search for "{clean_q}", but could not find a direct video or start playback automatically.'
+        return f'I could not find a direct video for "{clean_q}" on {site_label}, and could not open your browser.'
+
+    video_id, video_title = hit
+    if not _VIDEO_ID_RE.match(video_id):
+        return f'I found an invalid video link for "{clean_q}" on {site_label}, so I did not open it.'
+    watch_url = (
+        f"https://music.youtube.com/watch?v={video_id}&autoplay=1"
+        if is_music
+        else f"https://www.youtube.com/watch?v={video_id}&autoplay=1"
+    )
+    before_audio = _browser_audio_playing()
+    try:
+        opened = _open_url_in_browser(watch_url)
+    except Exception as exc:
+        return f'I found "{video_title}", but could not open {site_label} in your browser: {exc}'
+    if not opened:
+        return f'I found "{video_title}", but could not open {site_label} in your browser.'
+
+    title_ok, audio_ok = _verify_playback(video_title, clean_q)
+    if title_ok and audio_ok:
+        try:
+            vol, muted = get_system_volume()
+        except Exception:
+            vol, muted = 50, False
+        if muted or vol == 0:
+            state = "muted" if muted else "0%"
+            return f'I opened "{video_title}" on {site_label} and audio became active, but your system volume is {state}.'
+        return f'Playing "{video_title}" on {site_label}.'
+    if title_ok:
+        return (
+            f'I opened "{video_title}" on {site_label}, but could not confirm audio playback '
+            "(it may be paused, blocked by autoplay, or still loading)."
+        )
+    if audio_ok and not before_audio:
+        return (
+            f'I opened "{video_title}" on {site_label} and browser audio became active, '
+            "but I could not confirm the tab title matches."
+        )
+    return f'I opened "{video_title}" on {site_label}, but could not verify that playback started.'
+
+
 def _tap(vk: int, times: int = 1) -> None:
     for _ in range(times):
         ctypes.windll.user32.keybd_event(vk, 0, 0, 0)
@@ -915,6 +1262,12 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             )
             or "I couldn't make out the screen."
         }
+
+    if name == "play_song":
+        service = str(args.get("service") or "youtube").strip().lower()
+        if service not in ("youtube", "youtube_music"):
+            service = "youtube"
+        return play_song(str(args.get("query") or ""), service=service)
 
     if name == "media_control":
         action = str(args.get("action", "")).lower().replace(" ", "_").replace("-", "_")

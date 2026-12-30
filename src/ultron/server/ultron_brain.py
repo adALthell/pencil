@@ -1939,6 +1939,53 @@ def _pilot(on: bool) -> str:
     return pilot_mode.set_on(on)
 
 
+def _parse_play_song(m: re.Match[str]) -> tuple[str, dict[str, Any]] | None:
+    """Parse 'play [the song] <title> [on youtube [music]]' into a single play_song call."""
+    raw = (m.group("song") or "").strip(" .!?\"'")
+    if not raw:
+        return None
+    if re.search(r"\b(?:on|in|using|via)\s+spotify\b", raw, re.I):
+        return None
+    if re.search(
+        r"\b(?:and|then)\s+(?:delete|remove|send|email|buy|pay|order|install|uninstall|"
+        r"close|open|click|type|press|search|restart|shut\s*down|lock)\b",
+        raw,
+        re.I,
+    ):
+        return None
+    service = "youtube"
+    m_svc = re.search(
+        r"\s+(?:on|in|with|using)\s+(youtube\s+music|yt\s+music|youtube|yt)\s*$",
+        raw,
+        re.I,
+    )
+    if m_svc:
+        if "music" in m_svc.group(1).casefold():
+            service = "youtube_music"
+        raw = raw[: m_svc.start()].strip(" .!?\"'")
+    # Strip trailing "in Chrome/Edge/browser" since play_song opens the default browser.
+    raw = re.sub(r"\s+(?:in|on)\s+(?:my\s+)?(?:chrome|edge|firefox|browser)\s*$", "", raw, flags=re.I).strip()
+    if not raw or raw.casefold() in {
+        "it",
+        "this",
+        "that",
+        "music",
+        "song",
+        "the song",
+        "video",
+        "the video",
+        "media",
+        "reel",
+        "again",
+        "pause",
+        "resume",
+        "next",
+        "previous",
+    }:
+        return None
+    return "play_song", {"query": raw, "service": service}
+
+
 _INSTANT: list[tuple[re.Pattern[str], Any]] = [
     (
         re.compile(
@@ -2153,6 +2200,28 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
             re.I,
         ),
         lambda m: ("media_control", {"action": "play_pause"}),
+    ),
+    (
+        # Plain-code single-action song playback on YouTube / YouTube Music (no Pilot clicking).
+        re.compile(
+            r"(?:(?:open|go\s+to|use)\s+(?:chrome|edge|firefox|youtube(?:\s+music)?|yt(?:\s+music)?)\s+and\s+)?"
+            r"(?:please\s+|can\s+you\s+|could\s+you\s+)?"
+            r"play\s+(?:(?:the|a|me)\s+)?(?:(?:song|track|music|video)\s+)?(?P<song>.+)",
+            re.I,
+        ),
+        lambda m: (
+            _parse_play_song(m)
+            if not re.search(r"youtube\s+music|yt\s+music", m.group(0), re.I)
+            or re.search(r"youtube\s+music|yt\s+music", m.group("song"), re.I)
+            else (
+                lambda parsed: (
+                    parsed[0],
+                    {**parsed[1], "service": "youtube_music"},
+                )
+                if parsed
+                else None
+            )(_parse_play_song(m))
+        ),
     ),
     (
         # A plain scroll needs no model round (Open Skydive's instant grammar too).
