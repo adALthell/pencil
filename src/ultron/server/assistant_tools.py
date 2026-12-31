@@ -161,6 +161,14 @@ TOOLS = [
         },
         ["query"],
     ),
+    _fn(
+        "calculate_in_calculator",
+        "Enter a simple arithmetic expression (digits and + - * / only) into the focused "
+        "Windows Calculator via UI Automation, press Equals, and read the result back. "
+        "Refuses any other app or when Calculator is not focused.",
+        {"expression": _S, "app": _S},
+        ["expression"],
+    ),
     _fn("set_brightness", "Set screen brightness 0-100.", {"level": _I}, ["level"]),
     _fn(
         "find_files",
@@ -918,6 +926,208 @@ def _verify_playback(
         time.sleep(poll_s)
 
 
+_CALC_EXPR_RE = re.compile(r"^[ \t]*\d+(?:[ \t]*[+\-*/][ \t]*\d+)*[ \t]*$")
+_CALC_MAX_LEN = 64
+_CALC_BUTTON_IDS = {
+    "0": "num0Button",
+    "1": "num1Button",
+    "2": "num2Button",
+    "3": "num3Button",
+    "4": "num4Button",
+    "5": "num5Button",
+    "6": "num6Button",
+    "7": "num7Button",
+    "8": "num8Button",
+    "9": "num9Button",
+    "+": "plusButton",
+    "-": "minusButton",
+    "*": "multiplyButton",
+    "/": "divideButton",
+}
+
+
+def validate_calc_expression(expr: str) -> str | None:
+    """Return compact digits/+ - * / expression if strictly valid, else None."""
+    raw = str(expr or "")
+    if not raw.strip() or len(raw) > _CALC_MAX_LEN:
+        return None
+    if not _CALC_EXPR_RE.fullmatch(raw):
+        return None
+    compact = re.sub(r"\s+", "", raw)
+    return compact if 1 <= len(compact) <= _CALC_MAX_LEN else None
+
+
+def _pretty_calc_expr(compact: str) -> str:
+    return re.sub(r"([+\-*/])", r" \1 ", compact)
+
+
+def _norm_displayed_expr(raw: str) -> str:
+    s = re.sub(r"^\s*expression is\s*", "", raw or "", flags=re.I).strip()
+    s = s.replace("\u00d7", "*").replace("×", "*").replace("\u00f7", "/").replace("÷", "/")
+    s = s.replace("\u2212", "-").replace("−", "-").replace("–", "-")
+    return re.sub(r"\s+", "", s)
+
+
+def _foreground_window_info() -> tuple[int, str, str]:
+    """Return (hwnd, title, proc_name_lower) for the OS foreground window."""
+    if os.name != "nt":
+        return 0, "", ""
+    try:
+        import psutil
+        from ctypes import byref, c_ulong, create_unicode_buffer
+
+        user32 = ctypes.windll.user32
+        hwnd = int(user32.GetForegroundWindow() or 0)
+        if not hwnd:
+            return 0, "", ""
+        length = int(user32.GetWindowTextLengthW(hwnd))
+        buf = create_unicode_buffer(max(1, length + 1))
+        user32.GetWindowTextW(hwnd, buf, max(1, length + 1))
+        title = buf.value.strip()
+        pid = c_ulong(0)
+        user32.GetWindowThreadProcessId(hwnd, byref(pid))
+        pname = ""
+        if pid.value:
+            try:
+                pname = psutil.Process(int(pid.value)).name().casefold()
+            except Exception:
+                pname = ""
+        return hwnd, title, pname
+    except Exception:
+        return 0, "", ""
+
+
+def is_calculator_focused() -> bool:
+    """Return True strictly when Windows Calculator is the focused foreground window."""
+    hwnd, title, pname = _foreground_window_info()
+    if not hwnd or title.casefold() != "calculator":
+        return False
+    if pname == "calculatorapp.exe":
+        return True
+    if pname == "applicationframehost.exe":
+        try:
+            import uiautomation as auto
+
+            win = auto.ControlFromHandle(hwnd)
+            for ctrl, _ in auto.WalkControl(win, maxDepth=8):
+                if (ctrl.AutomationId or "") == "CalculatorResults":
+                    return True
+                if (ctrl.ClassName or "") == "Windows.UI.Core.CoreWindow" and (
+                    ctrl.Name or ""
+                ).casefold() == "calculator":
+                    return True
+        except Exception:
+            return False
+    return False
+
+
+def ensure_calculator_focused(*, timeout_s: float = 4.0, poll_s: float = 0.15) -> bool:
+    """Wait for Windows Calculator, focus it, and verify OS foreground focus."""
+    from ultron.server import desktop_control
+
+    deadline = time.monotonic() + timeout_s
+    while True:
+        if is_calculator_focused():
+            return True
+        try:
+            hwnd = desktop_control.app_window("Calculator")
+            if hwnd:
+                desktop_control.focus(hwnd)
+        except Exception:
+            pass
+        if is_calculator_focused():
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(poll_s)
+
+
+def _calculator_controls() -> tuple[dict[str, Any], Any, Any]:
+    """Return (button_controls_by_aid, expression_ctrl, results_ctrl) from Calculator."""
+    import uiautomation as auto
+    from ultron.server import desktop_control
+
+    hwnd = desktop_control.app_window("Calculator")
+    if not hwnd:
+        hwnd, title, _ = _foreground_window_info()
+        if not hwnd or title.casefold() != "calculator":
+            return {}, None, None
+    win = auto.ControlFromHandle(hwnd)
+    wanted = set(_CALC_BUTTON_IDS.values()) | {"clearButton", "equalButton"}
+    buttons: dict[str, Any] = {}
+    expr_ctrl = results_ctrl = None
+    for ctrl, _ in auto.WalkControl(win, maxDepth=14):
+        aid = ctrl.AutomationId or ""
+        if aid == "CalculatorResults":
+            results_ctrl = ctrl
+        elif aid == "CalculatorExpression":
+            expr_ctrl = ctrl
+        elif aid in wanted:
+            buttons[aid] = ctrl
+    return buttons, expr_ctrl, results_ctrl
+
+
+def calculate_in_calculator(expression: str, app: str = "Calculator") -> str:
+    """Enter digits/+ - * / in focused Windows Calculator via UIA and read back the result."""
+    if str(app or "").strip().casefold() != "calculator":
+        return "Stopped: calculate_in_calculator only works with Windows Calculator."
+    compact = validate_calc_expression(expression)
+    if compact is None:
+        return "Stopped: only digits and + - * / are allowed in Calculator."
+    if not is_calculator_focused():
+        return "Stopped: Calculator is not the focused window."
+
+    buttons, expr_ctrl, results_ctrl = _calculator_controls()
+    required_ids = {"clearButton", "equalButton"} | {_CALC_BUTTON_IDS[ch] for ch in compact}
+    missing = sorted(required_ids - set(buttons))
+    if missing or results_ctrl is None:
+        return "I could not locate Calculator's buttons and display, so I could not verify the result."
+
+    def _press(aid: str) -> bool:
+        if not is_calculator_focused():
+            return False
+        buttons[aid].GetInvokePattern().Invoke()
+        time.sleep(0.05)
+        return True
+
+    try:
+        for aid in ["clearButton", *(_CALC_BUTTON_IDS[ch] for ch in compact), "equalButton"]:
+            if not _press(aid):
+                return "Stopped: Calculator lost focus before finishing."
+        time.sleep(0.1)
+        if not is_calculator_focused():
+            return "Stopped: Calculator lost focus before I could verify the result."
+        raw_expr = str(expr_ctrl.Name or "") if expr_ctrl is not None else ""
+        raw_res = str(results_ctrl.Name or "")
+    except Exception as exc:
+        return f"I could not complete or read back the calculation in Calculator: {exc}"
+
+    norm_expr = _norm_displayed_expr(raw_expr)
+    result_text = re.sub(r"^\s*display is\s*", "", raw_res, flags=re.I).strip()
+    if not result_text:
+        return "I pressed equals in Calculator, but could not read back a result."
+    expected_expr = f"{compact}="
+    # Verify Calculator actually evaluated our expression (no stale display).
+    # In Standard mode, chained ops like 7+5+3 display as the folded tail "12+3=".
+    ops = list(re.finditer(r"[+\-*/]", compact))
+    chain_ok = False
+    if len(ops) >= 2:
+        last_op = ops[-1].group(0)
+        last_num = compact[ops[-1].end() :]
+        chain_ok = bool(
+            re.fullmatch(
+                rf"-?\d+(?:\.\d+)?{re.escape(last_op)}{re.escape(last_num)}=",
+                norm_expr,
+            )
+        )
+    if expr_ctrl is not None and norm_expr != expected_expr and not chain_ok:
+        return (
+            f'I entered "{_pretty_calc_expr(compact)}" in Calculator, '
+            f'but could not verify it evaluated that expression (expression read "{raw_expr.strip()}").'
+        )
+    return f"Calculator shows {result_text} for {_pretty_calc_expr(compact)}."
+
+
 def play_song(query: str, service: str = "youtube") -> str:
     """Search, open, and verify playback of *query* on YouTube or YouTube Music."""
     clean_q = " ".join((query or "").split()).strip(" .!?\"'")
@@ -1262,6 +1472,12 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             )
             or "I couldn't make out the screen."
         }
+
+    if name == "calculate_in_calculator":
+        return calculate_in_calculator(
+            str(args.get("expression") or ""),
+            app=str(args.get("app") or "Calculator"),
+        )
 
     if name == "play_song":
         service = str(args.get("service") or "youtube").strip().lower()

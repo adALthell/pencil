@@ -1939,6 +1939,54 @@ def _pilot(on: bool) -> str:
     return pilot_mode.set_on(on)
 
 
+_CALC_WORD_OPS = [
+    (re.compile(r"\bmultiplied\s+by\b", re.I), "*"),
+    (re.compile(r"\bdivided\s+by\b", re.I), "/"),
+    (re.compile(r"\bdivide\s+by\b", re.I), "/"),
+    (re.compile(r"\bplus\b|\badd\b", re.I), "+"),
+    (re.compile(r"\bminus\b", re.I), "-"),
+    (re.compile(r"\btimes\b|\binto\b|\bx\b|\u00d7|×", re.I), "*"),
+    (re.compile(r"\bover\b|\u00f7|÷", re.I), "/"),
+]
+
+
+def _normalize_spoken_calc(raw: str) -> str:
+    text = (raw or "").strip(" .!?\"'")
+    # "subtract 3 from 10" -> "10 - 3"
+    m_sub = re.fullmatch(r"subtract\s+(\d+)\s+from\s+(\d+)", text, re.I)
+    if m_sub:
+        return f"{m_sub.group(2)}-{m_sub.group(1)}"
+    m_add = re.fullmatch(r"add\s+(\d+)\s+(?:and|to)\s+(\d+)", text, re.I)
+    if m_add:
+        return f"{m_add.group(1)}+{m_add.group(2)}"
+    m_mul = re.fullmatch(r"multiply\s+(\d+)\s+(?:by|and)\s+(\d+)", text, re.I)
+    if m_mul:
+        return f"{m_mul.group(1)}*{m_mul.group(2)}"
+    m_div = re.fullmatch(r"divide\s+(\d+)\s+by\s+(\d+)", text, re.I)
+    if m_div:
+        return f"{m_div.group(1)}/{m_div.group(2)}"
+    for pat, sym in _CALC_WORD_OPS:
+        text = pat.sub(f" {sym} ", text)
+    return re.sub(r"\s+", "", text)
+
+
+def _parse_calc_request(m: re.Match[str]) -> tuple[str, dict[str, Any]] | None:
+    expr_raw = (m.group("expr") or m.group("expr2") or m.group("expr3") or "").strip(" .!?\"'")
+    if not expr_raw:
+        return None
+    if re.search(
+        r"\b(?:and\s+(?:delete|remove|send|email|buy|pay|order|install|uninstall|"
+        r"close|open|click|type|press|search|restart|shut\s*down|lock))\b",
+        expr_raw,
+        re.I,
+    ):
+        return None
+    expr = _normalize_spoken_calc(expr_raw)
+    if not expr:
+        return None
+    return "calculate_in_calculator", {"app": "Calculator", "expression": expr}
+
+
 def _parse_play_song(m: re.Match[str]) -> tuple[str, dict[str, Any]] | None:
     """Parse 'play [the song] <title> [on youtube [music]]' into a single play_song call."""
     raw = (m.group("song") or "").strip(" .!?\"'")
@@ -2202,6 +2250,20 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
         lambda m: ("media_control", {"action": "play_pause"}),
     ),
     (
+        # Plain-code Calculator action (no screenshot guessing, no eval/exec, no Pilot clicking).
+        re.compile(
+            r"(?:(?:open|launch|use)\s+(?:windows\s+)?calculator\s+and\s+)?"
+            r"(?:please\s+|can\s+you\s+|could\s+you\s+)?"
+            r"(?:(?:calculate|compute|evaluate)\s+)"
+            r"(?P<expr>.+?)(?:\s+(?:in|on|using|with)\s+(?:windows\s+)?calculator)?|"
+            r"(?:open|launch|use)\s+(?:windows\s+)?calculator\s+and\s+(?P<expr2>.+)|"
+            r"(?P<expr3>\d+(?:\s*(?:plus|minus|times|multiplied\s+by|divided\s+by|over|[+\-*/×÷x])\s*\d+)+)"
+            r"\s+(?:in|on|using|with)\s+(?:windows\s+)?calculator",
+            re.I,
+        ),
+        _parse_calc_request,
+    ),
+    (
         # Plain-code single-action song playback on YouTube / YouTube Music (no Pilot clicking).
         re.compile(
             r"(?:(?:open|go\s+to|use)\s+(?:chrome|edge|firefox|youtube(?:\s+music)?|yt(?:\s+music)?)\s+and\s+)?"
@@ -2337,6 +2399,18 @@ def _instant(conv: str, said: str) -> str | None:
                 and key not in pc_control._start_menu_shortcuts()
             ):
                 return None
+        if name == "calculate_in_calculator":
+            from ultron.server import assistant_tools
+
+            # Validate expression before opening Calculator (invalid text is BLOCKed at once).
+            if assistant_tools.validate_calc_expression(args.get("expression", "")) is None:
+                return _run_tool(conv, name, args, said)
+            open_res = _run_tool(conv, "open_app", {"name": "Calculator"}, said)
+            if open_res.startswith(("BLOCKED:", "AWAITING_APPROVAL:", "I couldn't")):
+                return open_res
+            if not assistant_tools.ensure_calculator_focused(timeout_s=4.0):
+                return "Calculator is not the focused window, so I stopped without entering anything."
+            return _run_tool(conv, name, args, said)
         result = _run_tool(conv, name, args, said)
         if name == "desktop_keys" and result.startswith("Pressed"):
             return "Done."  # not the whole window title, out loud

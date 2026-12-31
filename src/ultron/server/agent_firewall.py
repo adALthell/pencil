@@ -1152,13 +1152,13 @@ def evaluate_tool_call(
         action in _CORE_ACTIONS
         or action in _ALLOW_TOOLS
         or action in _ASK_TOOLS
-        or action in ("open_app", "open_website", "browser_open", "find_files", "open_file", "move_file", "self_dev")
+        or action in ("open_app", "open_website", "browser_open", "find_files", "open_file", "move_file", "self_dev", "calculate_in_calculator")
     )
 
     # Global secret-exfiltration checks.
     if secret_matches and (
         action in _OUTBOUND_ACTIONS
-        or action in ("run_command", "desktop_type", "browser_type", "play_song")
+        or action in ("run_command", "desktop_type", "browser_type", "play_song", "calculate_in_calculator")
     ):
         hits.append(
             RuleHit(
@@ -1673,6 +1673,56 @@ def evaluate_tool_call(
                     "ASK",
                     "Self-modification/test requires approval",
                     f'Confirm running self_dev action="{sub or "unknown"}".',
+                )
+            )
+    elif action == "calculate_in_calculator":
+        from ultron.server import assistant_tools
+
+        app_name = (_get_str(args, "app") or "").strip()
+        expr = _get_str(args, "expression") or ""
+        if app_name.casefold() != "calculator":
+            hits.append(
+                RuleHit(
+                    "RULE-CALC-ONLY-CALCULATOR",
+                    "BLOCK",
+                    "Calculator-only action",
+                    f'Blocked calculate_in_calculator: target app "{app_name or "(missing)"}" is not Calculator.',
+                )
+            )
+        elif assistant_tools.validate_calc_expression(expr) is None:
+            hits.append(
+                RuleHit(
+                    "RULE-CALC-INVALID-EXPR",
+                    "BLOCK",
+                    "Invalid Calculator expression",
+                    "Blocked calculate_in_calculator: only digits and + - * / are allowed.",
+                )
+            )
+        elif untrusted:
+            hits.append(
+                RuleHit(
+                    "RULE-CALC-UNTRUSTED",
+                    "ASK",
+                    "Untrusted Calculator request",
+                    "Calculator request came from untrusted content; approval required.",
+                )
+            )
+        elif not assistant_tools.is_calculator_focused():
+            hits.append(
+                RuleHit(
+                    "RULE-CALC-NOT-FOCUSED",
+                    "BLOCK",
+                    "Calculator is not focused",
+                    "Blocked calculate_in_calculator: Calculator is not the focused window.",
+                )
+            )
+        else:
+            hits.append(
+                RuleHit(
+                    "RULE-CALC-ALLOW",
+                    "ALLOW",
+                    "Safe Calculator evaluation",
+                    f'Allowed: Calculator is focused and expression "{assistant_tools.validate_calc_expression(expr)}" uses digits/+ - * / only.',
                 )
             )
     elif action == "pilot_task":
